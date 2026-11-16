@@ -3273,7 +3273,8 @@ app.post('/api/indikator/tampil', async (req, res) => {
 //        → OPD → IKK (nilai: target&capaian/tahun + triwulan, sumber/aspek)
 //        → OPD → Data Sektoral (setara IKU; indikator: data/tahun + triwulan)
 // KEY = level: 'iku' | 'ikk' | 'sektoral'
-const BIDANG_BANKDATA = [3, 4, 5]; // hanya bidang bikor (Perekonomian&SDA, Pemerintahan&Pembangunan Manusia, Infrastruktur&Kewilayahan)
+// Semua bidang bapperida ikut tampil — Bank Data kini memuat IKU/IKK Renstra
+// seluruh OPD, bukan lagi hanya 3 bidang bikor.
 const BD_CONF = {
   iku: {
     // IKU kini mengisi nilai langsung: target/capaian per tahun + triwulan
@@ -3421,7 +3422,7 @@ app.get('/api/bankdata', async (req, res) => {
       return res.json([]);
     }
     const [bidangs, opdsAll, ikus, ikks, nilIkuR, twIkuR, nilIkkR, twIkkR, sektorals, indSektR, nilSektR, twSektR] = await Promise.all([
-      queryDB(`SELECT id, nama_bidang AS nama FROM bidang_list WHERE instansi_id = 'bapperida' AND id = ANY($1::int[]) ORDER BY id`, [BIDANG_BANKDATA]),
+      queryDB(`SELECT id, nama_bidang AS nama FROM bidang_list WHERE instansi_id = 'bapperida' ORDER BY id`),
       queryDB(`SELECT id, bidang_id, nama, urutan FROM bank_data_opd ORDER BY bidang_id, urutan, id`),
       queryDB(`SELECT id, opd_id, nama, sumber_data, aspek, satuan, urutan FROM bank_data_iku ORDER BY opd_id, urutan, id`),
       queryDB(`SELECT id, iku_id, nama, sumber_data, aspek, satuan, urutan FROM bank_data_ikk ORDER BY iku_id, urutan, id`),

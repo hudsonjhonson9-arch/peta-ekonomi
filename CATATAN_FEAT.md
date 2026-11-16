@@ -35,6 +35,17 @@ REQ BANK DATA (baru):
 - Untuk Aspek pengisiannya menggunakan dropdown custom dengan search
 - Opsi Aspek saat ini: Daya Saing Daerah, Pelayanan Umum, Geografi dan Demografi, Kesejahteraan Masyarakat
 
+## IMPOR IKU/IKK RENSTRA → BANK DATA (2026-11-16)
+
+- Sumber: `IKU_IKK_Program_Renstra_OPD_v5.xlsx` (sheet `IKU` 143 baris, `IKK` 290 baris, `Pemetaan IKK-IKU` join `No IKK` = kolom `No` sheet IKK). Kolom tahun 2025–2030 semuanya terisi.
+- Jalankan ulang (idempoten — merge, bukan replace; aman diulang):
+  `DATABASE_URL='postgresql://...' node server/impor-iku-ikk-renstra.js /config/workspace/IKU_IKK_Program_Renstra_OPD_v5.xlsx` (workdir `arsip-digital`; URL bisa diambil dari `.env`).
+- Semantik: nilai per tahun → kolom `target` (Renstra = rencana) dengan `ON CONFLICT ... DO UPDATE SET target = EXCLUDED.target`; `capaian` tidak disentuh; `aspek` tidak diisi; `sumber_data` = `Renstra <OPD> (Tabel 4.5/4.6)`; `bank_data_tahun` diisi 2025–2030.
+- Pemetaan OPD → bidang ada di `BIDANG_OPD` (35 OPD, 5 bidang); OPD di luar `BIDANG_OPD` bikin impor gagal (rollback satu transaksi). `bidang_list` id 1..6 (6 = Riset & Inovasi, masih kosong).
+- 7 IKK tanpa induk (`Pemetaan IKK-IKU` = "-") → IKU wadah `"Belum Terhubung ke IKU"` per OPD (Dishub 1, Disdikpora 6).
+- `server/index.js`: filter `BIDANG_BANKDATA = [3,4,5]` DIHAPUS — `GET /api/bankdata` kini menampilkan semua bidang (BankData + BankDataDashboard).
+- Hasil impor 2026-11-16: 35 OPD (28 baru), 146 IKU (145 baru), 291 IKK (290 baru), 858 sel nilai IKU + 1.740 sel nilai IKK; verifikasi baris-per-baris vs Excel (satuan, induk, 2.598 sel nilai) lulus.
+
 ## REQ SCREENING RKA (V1)
 
 - Menu "Screening RKA" di grup Perencanaan (icon filter), terlihat semua role: daftar tahun → pohon Program → Kegiatan → Sub Kegiatan (accordion).
