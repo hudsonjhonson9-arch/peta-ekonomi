@@ -17,9 +17,25 @@ const NAMA_KECAMATAN_BY_KODE = Object.fromEntries(
   DAFTAR_KECAMATAN_5312.map((k) => [k.kode, k.nama])
 );
 
-const RAW_WILAYAH_5312 = JSON.parse(
-  fs.readFileSync(new URL('../public/jsons/wilayah-sumba-barat.json', import.meta.url), 'utf8')
-);
+function muatWilayahSumbaBarat() {
+  const kandidat = [
+    new URL('../public/jsons/wilayah-sumba-barat.json', import.meta.url),
+    new URL('../dist/jsons/wilayah-sumba-barat.json', import.meta.url),
+  ];
+  for (const lokasi of kandidat) {
+    try {
+      if (fs.existsSync(lokasi)) {
+        return JSON.parse(fs.readFileSync(lokasi, 'utf8'));
+      }
+    } catch (_) {
+      // lanjut ke kandidat berikutnya
+    }
+  }
+  console.warn('[spasial-scoring] wilayah-sumba-barat.json tidak ditemukan di public/ maupun dist/');
+  return {};
+}
+
+const RAW_WILAYAH_5312 = muatWilayahSumbaBarat();
 
 export const DAFTAR_DESA_5312 = Object.freeze(
   Object.entries(RAW_WILAYAH_5312)
