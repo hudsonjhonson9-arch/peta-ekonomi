@@ -14,9 +14,10 @@ import {
   validasiTransisiPokir,
   hitungKeselarasanPokir,
   formatKodePokir,
+  deteksiPotensiSudahAda,
 } from './pokir-logic.js';
 
-// Daftarkan aturan kebijakan akses untuk seluruh 9 endpoint Fase 2
+// Daftarkan aturan kebijakan akses untuk seluruh endpoint POKIR
 tambahAturan([
   aturan('GET', LOGIN, '/api/pokir/ringkasan'),
   aturan('GET', LOGIN, '/api/pokir'),
@@ -24,6 +25,7 @@ tambahAturan([
   aturan('POST', BANKDATA, '/api/pokir/impor'),
   aturan('POST', BANKDATA, '/api/pokir'),
   aturan('PUT', BANKDATA, '/api/pokir/[^/]+'),
+  aturan('PATCH', BANKDATA, '/api/pokir/[^/]+/sudah-ada'),
   aturan('PATCH', BANKDATA, '/api/pokir/[^/]+/verifikasi-opd'),
   aturan('PATCH', REVIEW, '/api/pokir/[^/]+/status'),
   aturan('DELETE', ADMIN, '/api/pokir/[^/]+'),
@@ -199,6 +201,11 @@ function bangunFilterPokir(req, { izinkanFilterLengkap = true } = {}) {
         `(p.judul_usulan ILIKE $${params.length} OR COALESCE(p.kode_pokir, '') ILIKE $${params.length} OR p.nama_pengusul ILIKE $${params.length} OR COALESCE(p.nama_desa_kelurahan, '') ILIKE $${params.length})`
       );
     }
+    if (q.sudah_ada === 'true' || q.sudah_ada === true) {
+      cond.push(`COALESCE(p.sudah_ada, FALSE) = TRUE`);
+    } else if (q.sudah_ada === 'false' || q.sudah_ada === false) {
+      cond.push(`COALESCE(p.sudah_ada, FALSE) = FALSE`);
+    }
   }
 
   return { kosong: false, cond, params };
@@ -221,6 +228,9 @@ export function daftarkanRutePokir(app, pool, queryDB) {
           data: {
             total_usulan: 0,
             total_pagu: 0,
+            sudah_ada_count: 0,
+            sudah_ada_pagu: 0,
+            pagu_efektif: 0,
             diakomodir_count: 0,
             diakomodir_pagu: 0,
             selaras_tinggi_count: 0,
@@ -246,6 +256,9 @@ export function daftarkanRutePokir(app, pool, queryDB) {
 
       let totalUsulan = 0;
       let totalPagu = 0;
+      let sudahAdaCount = 0;
+      let sudahAdaPagu = 0;
+      let paguEfektif = 0;
       let diakomodirCount = 0;
       let diakomodirPagu = 0;
       let selarasTinggiCount = 0;
@@ -259,6 +272,13 @@ export function daftarkanRutePokir(app, pool, queryDB) {
         const pagu = Number(r.pagu_indikatif || 0);
         totalUsulan += 1;
         totalPagu += pagu;
+
+        if (r.sudah_ada) {
+          sudahAdaCount += 1;
+          sudahAdaPagu += pagu;
+        } else {
+          paguEfektif += pagu;
+        }
 
         if (r.status === 'diakomodir_rkpd') {
           diakomodirCount += 1;
@@ -310,6 +330,9 @@ export function daftarkanRutePokir(app, pool, queryDB) {
         data: {
           total_usulan: totalUsulan,
           total_pagu: totalPagu,
+          sudah_ada_count: sudahAdaCount,
+          sudah_ada_pagu: sudahAdaPagu,
+          pagu_efektif: paguEfektif,
           diakomodir_count: diakomodirCount,
           diakomodir_pagu: diakomodirPagu,
           selaras_tinggi_count: selarasTinggiCount,
@@ -351,6 +374,25 @@ export function daftarkanRutePokir(app, pool, queryDB) {
         : null;
       if (filterSelaras) {
         enriched = enriched.filter((r) => r.keselarasan_lokus === filterSelaras);
+      }
+
+      if (enriched.length > 0) {
+        const [allPokir, allTitik] = await Promise.all([
+          queryDB(
+            `SELECT id, kode_pokir, judul_usulan, wilayah_kode, lat, lng, tahun_rkpd, status, sudah_ada
+               FROM pokir_usulan
+              WHERE status <> 'ditolak'`
+          ),
+          queryDB(
+            `SELECT id, nama, kategori, status_kondisi, tahun, lat, lng
+               FROM spasial_titik
+              WHERE status_kondisi <> 'rencana'`
+          ),
+        ]);
+        enriched = enriched.map((r) => ({
+          ...r,
+          ...deteksiPotensiSudahAda(r, allPokir || [], allTitik || []),
+        }));
       }
 
       return res.json({ data: enriched });
@@ -686,7 +728,73 @@ export function daftarkanRutePokir(app, pool, queryDB) {
   });
 
   // ════════════════════════════════════════════════════════
-  // 7. VERIFIKASI TEKNIS OLEH OPD TUJUAN (KEPUTUSAN 1A)
+  // 7. TANDAI / CABUT STATUS "SUDAH ADA" (EKSISTING / DUPLIKAT)
+  // ════════════════════════════════════════════════════════
+  app.patch('/api/pokir/:id/sudah-ada', async (req, res) => {
+    const id = parsePositiveInt(req.params?.id);
+    if (!id) return res.status(400).json({ error: 'ID usulan POKIR tidak valid' });
+
+    const sudahAda = req.body?.sudah_ada;
+    if (typeof sudahAda !== 'boolean') {
+      return res.status(400).json({ error: 'Field sudah_ada wajib berupa boolean' });
+    }
+
+    const ket = String(req.body?.keterangan_sudah_ada ?? '').trim();
+    if (sudahAda === true && !ket) {
+      return res.status(400).json({ error: 'Keterangan alasan sudah ada wajib diisi' });
+    }
+
+    const existingRows = await queryDB(`SELECT * FROM pokir_usulan WHERE id = $1`, [id]);
+    const existing = existingRows?.[0];
+    if (!existing) return res.status(404).json({ error: 'Usulan POKIR tidak ditemukan' });
+
+    if (!isOpdBapperida(req.pengguna) && !opdMilik(req.pengguna, existing.opd_tujuan_id)) {
+      return res.status(403).json({
+        error: 'Tidak memiliki akses untuk menandai usulan POKIR milik OPD lain',
+      });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const aktor = aktorDariReq(req);
+
+      const upd = await client.query(
+        `UPDATE pokir_usulan
+            SET sudah_ada = $1,
+                keterangan_sudah_ada = $2,
+                ditandai_sudah_ada_oleh = $3,
+                ditandai_sudah_ada_at = CASE WHEN $1 THEN NOW() ELSE NULL END,
+                updated_at = NOW()
+          WHERE id = $4
+          RETURNING *`,
+        [sudahAda, sudahAda ? ket : null, sudahAda ? aktor : null, id]
+      );
+      const updated = upd?.rows?.[0];
+
+      const catatanRiwayat = sudahAda
+        ? `[SUDAH ADA] ${ket}`
+        : '[BATAL SUDAH ADA] Tanda sudah ada dicabut';
+
+      await client.query(
+        `INSERT INTO pokir_riwayat (pokir_id, status_lama, status_baru, aktor, catatan)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [id, existing.status, existing.status, aktor, catatanRiwayat]
+      );
+
+      await client.query('COMMIT');
+      return res.json({ data: updated });
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[POKIR] PATCH sudah-ada error:', err.message);
+      return res.status(500).json({ error: 'Gagal memperbarui status sudah ada pada usulan POKIR' });
+    } finally {
+      client.release();
+    }
+  });
+
+  // ════════════════════════════════════════════════════════
+  // 8. VERIFIKASI TEKNIS OLEH OPD TUJUAN (KEPUTUSAN 1A)
   // ════════════════════════════════════════════════════════
   app.patch('/api/pokir/:id/verifikasi-opd', async (req, res) => {
     const id = parsePositiveInt(req.params?.id);

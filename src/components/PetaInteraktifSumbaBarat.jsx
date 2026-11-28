@@ -605,15 +605,18 @@ export default function PetaInteraktifSumbaBarat({
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
       const isPokir = titik.kategori === "pokir_dprd";
+      const isPokirSudahAda = isPokir && titik.sudah_ada === true;
       const katMeta = getKategoriMeta(titik.kategori);
+      const markerColor = isPokirSudahAda ? "#64748b" : katMeta.color;
 
       const marker = L.circleMarker([lat, lng], {
         radius: isPokir ? 8 : 7,
-        fillColor: katMeta.color,
+        fillColor: markerColor,
         color: "#FFFFFF",
         weight: isPokir ? 2.5 : 2,
         opacity: 1,
-        fillOpacity: isPokir ? 0.95 : 0.92,
+        fillOpacity: isPokirSudahAda ? 0.8 : isPokir ? 0.95 : 0.92,
+        ...(isPokirSudahAda ? { dashArray: "3 2" } : {}),
       });
 
       const opdLabel = titik.opd_nama || titik.nama_opd || titik.opd || "-";
@@ -627,7 +630,7 @@ export default function PetaInteraktifSumbaBarat({
         popupHtml = `
           <div style="font-family: 'Plus Jakarta Sans', system-ui, sans-serif; min-width: 230px; max-width: 290px; color: #0F172A;">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;">
-              <span style="font-size: 11px; font-weight: 700; color: ${katMeta.color}; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;">
+              <span style="font-size: 11px; font-weight: 700; color: ${markerColor}; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;">
                 ${escapeHtml(titik.kode_pokir || "POKIR")}
               </span>
               <span style="font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; background: ${selarasMeta.bg}; color: ${selarasMeta.color};">
@@ -637,10 +640,22 @@ export default function PetaInteraktifSumbaBarat({
             <div style="font-weight: 700; font-size: 13px; margin-bottom: 5px; line-height: 1.3;">
               ${escapeHtml(titik.judul_usulan || titik.nama || "Usulan POKIR DPRD")}
             </div>
+            ${
+              isPokirSudahAda
+                ? `<div style="margin-bottom: 6px; padding: 5px 7px; border-radius: 6px; background: #F1F5F9; border: 1px solid #CBD5E1; color: #334155; font-size: 11px; line-height: 1.4;">
+                    <div style="font-weight: 700; color: #475569;">Sudah Ada / Eksisting</div>
+                    ${
+                      titik.keterangan_sudah_ada
+                        ? `<div style="margin-top: 2px;">${escapeHtml(titik.keterangan_sudah_ada)}</div>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
             <div style="font-size: 11.5px; line-height: 1.55; color: #334155;">
               <div><strong>Pengusul:</strong> ${escapeHtml(pengusulText)}</div>
               <div><strong>OPD Tujuan:</strong> ${escapeHtml(opdLabel)}</div>
-              <div style="font-variant-numeric: tabular-nums;"><strong>Pagu:</strong> ${escapeHtml(formatRupiah(titik.pagu_indikatif))}</div>
+              <div style="font-variant-numeric: tabular-nums;${isPokirSudahAda ? " text-decoration: line-through; color: #64748B;" : ""}"><strong>Pagu:</strong> ${escapeHtml(formatRupiah(titik.pagu_indikatif))}</div>
               <div><strong>Status:</strong> ${escapeHtml(statusLabel)}</div>
               ${
                 titik.alamat || titik.nama_desa_kelurahan

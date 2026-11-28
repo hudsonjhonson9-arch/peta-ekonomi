@@ -201,3 +201,174 @@ export function validasiPokirPayload(body = {}) {
     },
   };
 }
+
+const STOPWORDS_POKIR = new Set([
+  'pembangunan',
+  'pengadaan',
+  'peningkatan',
+  'rehabilitasi',
+  'pemeliharaan',
+  'perbaikan',
+  'desa',
+  'kelurahan',
+  'kecamatan',
+  'kabupaten',
+  'sumba',
+  'barat',
+  'di',
+  'dan',
+  'untuk',
+  'yang',
+  'pada',
+  'ke',
+  'dari',
+]);
+
+function parseKoordinatValid(lat, lng) {
+  if (
+    lat === undefined ||
+    lat === null ||
+    String(lat).trim() === '' ||
+    lng === undefined ||
+    lng === null ||
+    String(lng).trim() === ''
+  ) {
+    return null;
+  }
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (
+    !Number.isFinite(latNum) ||
+    !Number.isFinite(lngNum) ||
+    latNum < -90 ||
+    latNum > 90 ||
+    lngNum < -180 ||
+    lngNum > 180
+  ) {
+    return null;
+  }
+  return { lat: latNum, lng: lngNum };
+}
+
+export function jarakMeterHaversine(lat1, lng1, lat2, lng2) {
+  const p1 = parseKoordinatValid(lat1, lng1);
+  const p2 = parseKoordinatValid(lat2, lng2);
+  if (!p1 || !p2) return null;
+
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(p2.lat - p1.lat);
+  const dLng = toRad(p2.lng - p1.lng);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(p1.lat)) *
+      Math.cos(toRad(p2.lat)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(6371000 * c);
+}
+
+function tokenisasiJudulPokir(teks) {
+  const cleaned = String(teks || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim();
+  if (!cleaned) return new Set();
+  const tokens = cleaned
+    .split(/\s+/)
+    .filter((tok) => tok.length > 0 && !STOPWORDS_POKIR.has(tok));
+  return new Set(tokens);
+}
+
+export function kemiripanTeksJaccard(a, b) {
+  const setA = tokenisasiJudulPokir(a);
+  const setB = tokenisasiJudulPokir(b);
+  if (setA.size === 0 && setB.size === 0) return 0;
+  if (setA.size === 0 || setB.size === 0) return 0;
+
+  let irisan = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) irisan += 1;
+  }
+  const gabungan = setA.size + setB.size - irisan;
+  return gabungan > 0 ? irisan / gabungan : 0;
+}
+
+function wilayahSama(wkA, wkB) {
+  const a = String(wkA || '').trim();
+  const b = String(wkB || '').trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 8 && b.length >= 8) {
+    return a.slice(0, 8) === b.slice(0, 8);
+  }
+  return false;
+}
+
+export function deteksiPotensiSudahAda(
+  pokirItem,
+  allPokir = [],
+  allTitik = [],
+  { radiusMeter = 300 } = {}
+) {
+  if (!pokirItem) {
+    return { potensi_sudah_ada: false, indikasi_sudah_ada: [] };
+  }
+
+  const indikasi = [];
+
+  for (const t of allTitik || []) {
+    if (!t || t.status_kondisi === 'rencana') continue;
+    const jarak_meter = jarakMeterHaversine(pokirItem.lat, pokirItem.lng, t.lat, t.lng);
+    if (jarak_meter !== null && jarak_meter <= radiusMeter) {
+      indikasi.push({
+        tipe: 'titik_eksisting',
+        id: t.id,
+        nama: t.nama,
+        kategori: t.kategori,
+        status_kondisi: t.status_kondisi,
+        tahun: t.tahun,
+        jarak_meter,
+      });
+    }
+  }
+
+  for (const other of allPokir || []) {
+    if (!other) continue;
+    if (String(other.id) === String(pokirItem.id)) continue;
+    if (other.status === 'ditolak') continue;
+
+    const jarak_meter = jarakMeterHaversine(pokirItem.lat, pokirItem.lng, other.lat, other.lng);
+    if (jarak_meter !== null && jarak_meter <= radiusMeter) {
+      indikasi.push({
+        tipe: 'duplikat_pokir',
+        id: other.id,
+        kode_pokir: other.kode_pokir,
+        judul_usulan: other.judul_usulan,
+        tahun_rkpd: other.tahun_rkpd,
+        status: other.status,
+        sudah_ada: !!other.sudah_ada,
+        jarak_meter,
+      });
+    } else if (
+      wilayahSama(pokirItem.wilayah_kode, other.wilayah_kode) &&
+      kemiripanTeksJaccard(pokirItem.judul_usulan, other.judul_usulan) >= 0.55
+    ) {
+      indikasi.push({
+        tipe: 'duplikat_pokir',
+        id: other.id,
+        kode_pokir: other.kode_pokir,
+        judul_usulan: other.judul_usulan,
+        tahun_rkpd: other.tahun_rkpd,
+        status: other.status,
+        sudah_ada: !!other.sudah_ada,
+        jarak_meter: null,
+      });
+    }
+  }
+
+  return {
+    potensi_sudah_ada: indikasi.length > 0,
+    indikasi_sudah_ada: indikasi.slice(0, 5),
+  };
+}

@@ -410,7 +410,7 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
                   p.nama_pengusul, p.fraksi, p.dapil, p.opd_tujuan_id,
                   o.nama AS opd_nama, p.wilayah_kode, p.nama_desa_kelurahan,
                   p.alamat_lokasi, p.lat, p.lng, p.volume, p.satuan,
-                  p.pagu_indikatif, p.status
+                  p.pagu_indikatif, p.status, p.sudah_ada, p.keterangan_sudah_ada
              FROM pokir_usulan p
              LEFT JOIN bank_data_opd o ON o.id = p.opd_tujuan_id
             ${pkCond.length ? `WHERE ${pkCond.join(' AND ')}` : ''}
@@ -453,6 +453,8 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
               pagu_indikatif: paguNum,
               status: row.status,
               keselarasan_lokus: keselarasan,
+              sudah_ada: !!row.sudah_ada,
+              keterangan_sudah_ada: row.keterangan_sudah_ada || null,
             });
           }
 
@@ -489,6 +491,8 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
               status: row.status,
               tahun_rkpd: row.tahun_rkpd,
               keselarasan_lokus: keselarasan,
+              sudah_ada: !!row.sudah_ada,
+              keterangan_sudah_ada: row.keterangan_sudah_ada || null,
             });
           }
         }

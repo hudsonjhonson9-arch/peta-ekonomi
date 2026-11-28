@@ -93,6 +93,24 @@ const SELARAS_META = {
 
 const STATUS_AKHIR = new Set(["diakomodir_rkpd", "ditunda", "ditolak"]);
 
+function formatIndikasiSingkat(ind) {
+  if (!ind) return "";
+  const jarak =
+    ind.jarak_meter !== null && ind.jarak_meter !== undefined && Number.isFinite(Number(ind.jarak_meter))
+      ? ` — jarak ${Math.round(Number(ind.jarak_meter))} m`
+      : "";
+  if (ind.tipe === "titik_eksisting") {
+    const meta = [ind.kategori, ind.tahun].filter(Boolean).join(", ");
+    const kondisi = ind.status_kondisi ? ` [${ind.status_kondisi}]` : "";
+    return `Titik Eksisting: ${ind.nama || "Lokasi Spasial"}${meta ? ` (${meta})` : ""}${kondisi}${jarak}`;
+  }
+  const th = ind.tahun_rkpd || ind.tahun;
+  const labelPokir = [ind.kode_pokir || (ind.id ? `#${ind.id}` : ""), ind.judul_usulan || ind.nama]
+    .filter(Boolean)
+    .join(" — ");
+  return `Mirip POKIR: ${labelPokir}${th ? ` (${th})` : ""}${jarak}`;
+}
+
 function fmtRupiah(val) {
   const n = Number(val || 0);
   if (!Number.isFinite(n)) return "Rp 0";
@@ -224,6 +242,7 @@ export default function PokirPage({ user, showToast }) {
   const [wilayahFilter, setWilayahFilter] = useState("");
   const [opdFilter, setOpdFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [filterSudahAda, setFilterSudahAda] = useState("SEMUA");
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -265,6 +284,12 @@ export default function PokirPage({ user, showToast }) {
   const [savingStatus, setSavingStatus] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Status Sudah Ada / Eksisting (quick-action modal & inline detail form)
+  const [sudahAdaModalRow, setSudahAdaModalRow] = useState(null);
+  const [sudahAdaKeterangan, setSudahAdaKeterangan] = useState("");
+  const [detailSudahAdaKeterangan, setDetailSudahAdaKeterangan] = useState("");
+  const [savingSudahAda, setSavingSudahAda] = useState(false);
 
   const notify = useCallback(
     (msg, type = "success") => {
@@ -354,6 +379,7 @@ export default function PokirPage({ user, showToast }) {
     setDetailRow(row);
     setCatatanOpdInput(row.catatan_opd || "");
     setCatatanStatusInput("");
+    setDetailSudahAdaKeterangan(row.keterangan_sudah_ada || "");
     setConfirmDelete(false);
     loadRiwayat(row.id);
   };
@@ -578,8 +604,63 @@ export default function PokirPage({ user, showToast }) {
     }
   };
 
+  const displayedRows = useMemo(() => {
+    if (filterSudahAda === "BELUM") return rows.filter((r) => !r.sudah_ada);
+    if (filterSudahAda === "SUDAH") return rows.filter((r) => r.sudah_ada === true);
+    if (filterSudahAda === "POTENSI") return rows.filter((r) => !r.sudah_ada && r.potensi_sudah_ada === true);
+    return rows;
+  }, [rows, filterSudahAda]);
+
+  const canToggleSudahAdaDetail = Boolean(
+    detailRow &&
+      canWrite &&
+      (isBapperida || (user?.opd_id && Number(user.opd_id) === Number(detailRow.opd_tujuan_id)))
+  );
+
+  const openSudahAdaModal = (row) => {
+    setSudahAdaModalRow(row);
+    setSudahAdaKeterangan(row.keterangan_sudah_ada || "");
+  };
+
+  const handleToggleSudahAda = async (targetRow, nextSudahAda, keteranganText = "") => {
+    if (!targetRow) return;
+    setSavingSudahAda(true);
+    try {
+      const payload = {
+        sudah_ada: Boolean(nextSudahAda),
+        keterangan_sudah_ada: nextSudahAda ? String(keteranganText || "").trim() : "",
+      };
+      const res = await api(`/api/pokir/${targetRow.id}/sudah-ada`, "PATCH", payload);
+      const updated = res?.data || {
+        sudah_ada: payload.sudah_ada,
+        keterangan_sudah_ada: payload.keterangan_sudah_ada || null,
+      };
+      notify(
+        nextSudahAda
+          ? "Usulan berhasil ditandai sebagai Sudah Ada / Eksisting"
+          : "Tanda Sudah Ada berhasil dibatalkan"
+      );
+      if (detailRow && detailRow.id === targetRow.id) {
+        setDetailRow((prev) => (prev ? { ...prev, ...updated } : prev));
+        setDetailSudahAdaKeterangan(updated.keterangan_sudah_ada || "");
+      }
+      if (sudahAdaModalRow && sudahAdaModalRow.id === targetRow.id) {
+        setSudahAdaModalRow(null);
+        setSudahAdaKeterangan("");
+      }
+      await refreshAll();
+      if (detailRow && detailRow.id === targetRow.id) {
+        loadRiwayat(targetRow.id);
+      }
+    } catch (err) {
+      notify(err.message || "Gagal memperbarui status sudah ada", "error");
+    } finally {
+      setSavingSudahAda(false);
+    }
+  };
+
   const handleExport = () => {
-    eksporPokirExcel({ rows, tahun: tahunFilter, ringkasan });
+    eksporPokirExcel({ rows: displayedRows, tahun: tahunFilter, ringkasan });
     notify("File Excel POKIR berhasil diunduh");
   };
 
@@ -645,6 +726,11 @@ export default function PokirPage({ user, showToast }) {
     ringkasan?.total_usulan > 0
       ? Math.round((totalSelaras / ringkasan.total_usulan) * 100)
       : 0;
+  const sudahAdaCount = Number(ringkasan?.sudah_ada_count || 0);
+  const paguEfektif =
+    ringkasan?.pagu_efektif !== undefined && ringkasan?.pagu_efektif !== null
+      ? Number(ringkasan.pagu_efektif)
+      : Math.max(0, Number(ringkasan?.total_pagu || 0) - Number(ringkasan?.sudah_ada_pagu || 0));
 
   const pickPreviewTitik = useMemo(() => {
     const latNum = Number(form.lat);
@@ -775,7 +861,8 @@ export default function PokirPage({ user, showToast }) {
                 {(ringkasan?.total_usulan || 0).toLocaleString("id-ID")}
               </div>
               <div style={{ fontSize: 12, color: T.textMuted, marginTop: 6, fontVariantNumeric: "tabular-nums" }}>
-                {(ringkasan?.per_status?.verifikasi_opd?.count || 0)} menunggu verifikasi OPD
+                {(ringkasan?.per_status?.verifikasi_opd?.count || 0)} verifikasi OPD · Sudah Ada:{" "}
+                {sudahAdaCount.toLocaleString("id-ID")} usulan
               </div>
             </div>
 
@@ -802,7 +889,13 @@ export default function PokirPage({ user, showToast }) {
               >
                 {fmtRupiahSingkat(ringkasan?.total_pagu || 0)}
               </div>
-              <div style={{ fontSize: 12, color: T.textMuted, marginTop: 6, fontVariantNumeric: "tabular-nums" }}>
+              <div
+                title={`Pagu Efektif (di luar Sudah Ada): ${fmtRupiah(paguEfektif)}`}
+                style={{ fontSize: 12, color: T.textMuted, marginTop: 6, fontVariantNumeric: "tabular-nums" }}
+              >
+                Pagu Efektif: <strong style={{ color: T.textSecondary }}>{fmtRupiahSingkat(paguEfektif)}</strong>
+              </div>
+              <div style={{ fontSize: 11.5, color: T.textMuted, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
                 Diakomodir: {fmtRupiahSingkat(ringkasan?.diakomodir_pagu || 0)}
               </div>
             </div>
@@ -875,8 +968,8 @@ export default function PokirPage({ user, showToast }) {
           gridTemplateColumns: isMobile
             ? "1fr"
             : isBapperida
-              ? "130px 170px 210px 165px minmax(200px, 1fr)"
-              : "130px 180px 170px minmax(220px, 1fr)",
+              ? "120px 155px 185px 150px 195px minmax(170px, 1fr)"
+              : "125px 165px 155px 200px minmax(190px, 1fr)",
           gap: 10,
           alignItems: "center",
         }}
@@ -937,6 +1030,18 @@ export default function PokirPage({ user, showToast }) {
               {v.label}
             </option>
           ))}
+        </select>
+
+        <select
+          aria-label="Filter Kondisi Eksisting"
+          value={filterSudahAda}
+          onChange={(e) => setFilterSudahAda(e.target.value)}
+          style={inputStyle}
+        >
+          <option value="SEMUA">Semua Kondisi Eksisting</option>
+          <option value="BELUM">Belum Ada (Aktif)</option>
+          <option value="SUDAH">Sudah Ada / Eksisting</option>
+          <option value="POTENSI">Potensi Duplikat / Tumpang Tindih</option>
         </select>
 
         <div style={{ position: "relative" }}>
@@ -1023,22 +1128,25 @@ export default function PokirPage({ user, showToast }) {
                     ))}
                   </tr>
                 ))
-              ) : rows.length === 0 ? (
+              ) : displayedRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} style={{ padding: "42px 20px", textAlign: "center", color: T.textSecondary }}>
                     <div style={{ fontSize: 14, fontWeight: 600, color: T.text }}>
                       Belum ada usulan POKIR pada filter ini
                     </div>
                     <div style={{ fontSize: 12, color: T.textMuted, marginTop: 4 }}>
-                      Ubah filter tahun/status atau tambahkan usulan POKIR baru melalui tombol di atas.
+                      Ubah filter tahun/status/kondisi atau tambahkan usulan POKIR baru melalui tombol di atas.
                     </div>
                   </td>
                 </tr>
               ) : (
-                rows.map((r) => {
+                displayedRows.map((r) => {
                   const canEditRow =
                     canWrite &&
                     (isBapperida || (user?.opd_id && Number(user.opd_id) === Number(r.opd_tujuan_id)));
+                  const isSudahAda = r.sudah_ada === true;
+                  const indikasiList = Array.isArray(r.indikasi_sudah_ada) ? r.indikasi_sudah_ada : [];
+                  const hasPotensi = !isSudahAda && r.potensi_sudah_ada === true;
                   return (
                     <tr
                       key={r.id}
@@ -1066,9 +1174,50 @@ export default function PokirPage({ user, showToast }) {
                       </td>
 
                       <td style={{ padding: "12px 14px", verticalAlign: "top", maxWidth: 320 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: T.text, lineHeight: 1.4 }}>
-                          {r.judul_usulan}
+                        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                          <span style={{ fontSize: 13, fontWeight: 600, color: T.text, lineHeight: 1.4 }}>
+                            {r.judul_usulan}
+                          </span>
+                          {isSudahAda ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                padding: "1px 7px",
+                                borderRadius: 99,
+                                background: isDark ? "#334155" : "#E2E8F0",
+                                color: isDark ? "#E2E8F0" : "#334155",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Sudah Ada
+                            </span>
+                          ) : hasPotensi ? (
+                            <span
+                              title={formatIndikasiSingkat(indikasiList[0]) || "Terdeteksi potensi tumpang tindih"}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                padding: "1px 7px",
+                                borderRadius: 99,
+                                background: isDark ? "#451A03" : "#FEF3C7",
+                                color: isDark ? "#FCD34D" : "#B45309",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Potensi Sudah Ada ({indikasiList.length})
+                            </span>
+                          ) : null}
                         </div>
+                        {isSudahAda && r.keterangan_sudah_ada && (
+                          <div style={{ fontSize: 11.5, color: T.textMuted, marginTop: 3, lineHeight: 1.35 }}>
+                            {r.keterangan_sudah_ada}
+                          </div>
+                        )}
                         <div style={{ fontSize: 12, color: T.textSecondary, marginTop: 3 }}>
                           {r.nama_pengusul}
                           {r.fraksi ? ` · ${r.fraksi}` : ""}
@@ -1094,11 +1243,13 @@ export default function PokirPage({ user, showToast }) {
                           whiteSpace: "nowrap",
                           fontSize: 13,
                           fontWeight: 600,
-                          color: T.text,
+                          color: isSudahAda ? T.textMuted : T.text,
                           fontVariantNumeric: "tabular-nums",
                         }}
                       >
-                        {fmtRupiah(r.pagu_indikatif)}
+                        <span style={{ textDecoration: isSudahAda ? "line-through" : "none" }}>
+                          {fmtRupiah(r.pagu_indikatif)}
+                        </span>
                         {r.volume !== null && r.volume !== undefined && (
                           <div style={{ fontSize: 11, fontWeight: 400, color: T.textMuted, marginTop: 2 }}>
                             {Number(r.volume).toLocaleString("id-ID")} {r.satuan || ""}
@@ -1121,6 +1272,25 @@ export default function PokirPage({ user, showToast }) {
 
                       <td style={{ padding: "12px 14px", verticalAlign: "top", textAlign: "right", whiteSpace: "nowrap" }}>
                         <div style={{ display: "inline-flex", gap: 6 }}>
+                          {canEditRow && (
+                            <button
+                              type="button"
+                              onClick={() => openSudahAdaModal(r)}
+                              title={isSudahAda ? "Batalkan Tanda Sudah Ada" : "Tandai Sudah Ada / Eksisting"}
+                              style={{
+                                ...btnOutline,
+                                padding: "6px 8px",
+                                fontSize: 12,
+                                color: isSudahAda
+                                  ? isDark
+                                    ? "#CBD5E1"
+                                    : "#475569"
+                                  : T.text,
+                              }}
+                            >
+                              {isSudahAda ? "Batal" : "Sudah Ada"}
+                            </button>
+                          )}
                           {canEditRow && (
                             <button
                               type="button"
@@ -1694,9 +1864,155 @@ export default function PokirPage({ user, showToast }) {
                   </span>
                 )}
               </div>
-              <div style={{ fontSize: 16, fontWeight: 700, color: T.text, fontVariantNumeric: "tabular-nums" }}>
+              <div
+                style={{
+                  fontSize: 16,
+                  fontWeight: 700,
+                  color: detailRow.sudah_ada ? T.textMuted : T.text,
+                  textDecoration: detailRow.sudah_ada ? "line-through" : "none",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
                 {fmtRupiah(detailRow.pagu_indikatif)}
               </div>
+            </div>
+
+            {/* Status Eksisting & Deteksi Tumpang Tindih */}
+            <div
+              style={{
+                padding: 13,
+                borderRadius: 10,
+                background: detailRow.sudah_ada
+                  ? isDark
+                    ? "rgba(51, 65, 85, 0.35)"
+                    : "#F8FAFC"
+                  : T.bg,
+                border: `1px solid ${
+                  detailRow.sudah_ada
+                    ? isDark
+                      ? "#475569"
+                      : "#CBD5E1"
+                    : T.border
+                }`,
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: T.text }}>
+                  Status Eksisting &amp; Deteksi Tumpang Tindih
+                </div>
+                {detailRow.sudah_ada === true && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: "2px 8px",
+                      borderRadius: 99,
+                      background: isDark ? "#334155" : "#E2E8F0",
+                      color: isDark ? "#E2E8F0" : "#334155",
+                    }}
+                  >
+                    Sudah Ada / Eksisting
+                  </span>
+                )}
+              </div>
+
+              {detailRow.sudah_ada === true ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ fontSize: 13, color: T.text, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
+                    {detailRow.keterangan_sudah_ada || "Ditandai sudah ada tanpa keterangan tambahan."}
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, color: T.textMuted, fontVariantNumeric: "tabular-nums" }}>
+                      Ditandai oleh: <strong>{detailRow.ditandai_sudah_ada_oleh || "—"}</strong>
+                      {detailRow.ditandai_sudah_ada_at ? ` · ${fmtWaktu(detailRow.ditandai_sudah_ada_at)}` : ""}
+                    </div>
+                    {canToggleSudahAdaDetail && (
+                      <button
+                        type="button"
+                        disabled={savingSudahAda}
+                        onClick={() => handleToggleSudahAda(detailRow, false, "")}
+                        style={{ ...btnOutline, padding: "6px 11px", fontSize: 12 }}
+                      >
+                        {savingSudahAda ? "Memproses..." : "Batalkan Tanda Sudah Ada"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : canToggleSudahAdaDetail ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleToggleSudahAda(detailRow, true, detailSudahAdaKeterangan);
+                  }}
+                  style={{ display: "flex", flexDirection: isMobile ? "column" : "row", gap: 8, alignItems: "stretch" }}
+                >
+                  <input
+                    type="text"
+                    value={detailSudahAdaKeterangan}
+                    onChange={(e) => setDetailSudahAdaKeterangan(e.target.value)}
+                    placeholder="Mis. Sudah dibangun APBD 2025 / Sudah masuk Renja PUPR"
+                    style={{ ...inputStyle, background: T.card, flex: 1 }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingSudahAda}
+                    style={{ ...btnOutline, padding: "8px 12px", fontSize: 12, fontWeight: 600 }}
+                  >
+                    {savingSudahAda ? "Menyimpan..." : "Tandai Sudah Ada"}
+                  </button>
+                </form>
+              ) : (
+                <div style={{ fontSize: 12, color: T.textMuted }}>
+                  Status aktif (belum ditandai sudah ada).
+                </div>
+              )}
+
+              {Array.isArray(detailRow.indikasi_sudah_ada) && detailRow.indikasi_sudah_ada.length > 0 && (
+                <div
+                  style={{
+                    padding: "9px 11px",
+                    borderRadius: 8,
+                    background: isDark ? "rgba(69, 26, 3, 0.35)" : "#FFFBEB",
+                    border: `1px solid ${isDark ? "#92400E" : "#FCD34D"}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 700, color: isDark ? "#FCD34D" : "#92400E" }}>
+                    Terdeteksi {detailRow.indikasi_sudah_ada.length} Potensi Tumpang Tindih / Duplikat
+                  </div>
+                  <ul
+                    style={{
+                      margin: 0,
+                      paddingLeft: 18,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 3,
+                      fontSize: 12,
+                      color: isDark ? "#FDE68A" : "#78350F",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {detailRow.indikasi_sudah_ada.map((ind, idx) => (
+                      <li key={`${ind.tipe || "ind"}-${ind.id || idx}`}>
+                        {formatIndikasiSingkat(ind)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
 
             {/* Metadata Grid */}
@@ -1945,6 +2261,91 @@ export default function PokirPage({ user, showToast }) {
               )}
             </div>
           </div>
+        </Modal>
+      )}
+
+      {/* Modal Cepat: Tandai / Batalkan Sudah Ada */}
+      {sudahAdaModalRow && (
+        <Modal
+          title={sudahAdaModalRow.sudah_ada ? "Batalkan Tanda Sudah Ada" : "Tandai Usulan Sudah Ada"}
+          subtitle={`${sudahAdaModalRow.kode_pokir || `#${sudahAdaModalRow.id}`} · ${sudahAdaModalRow.judul_usulan}`}
+          icon="check"
+          maxWidth={500}
+          onClose={() => !savingSudahAda && setSudahAdaModalRow(null)}
+          lockClose={savingSudahAda}
+          footer={
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                disabled={savingSudahAda}
+                onClick={() => setSudahAdaModalRow(null)}
+                style={btnOutline}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={savingSudahAda}
+                onClick={() =>
+                  handleToggleSudahAda(
+                    sudahAdaModalRow,
+                    !sudahAdaModalRow.sudah_ada,
+                    sudahAdaKeterangan
+                  )
+                }
+                style={btnPrimary}
+              >
+                {savingSudahAda
+                  ? "Menyimpan..."
+                  : sudahAdaModalRow.sudah_ada
+                    ? "Ya, Batalkan Tanda"
+                    : "Simpan Tanda Sudah Ada"}
+              </button>
+            </div>
+          }
+        >
+          {sudahAdaModalRow.sudah_ada ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13, color: T.text }}>
+              <div>
+                Usulan ini saat ini ditandai sebagai <strong>Sudah Ada / Eksisting</strong> dan dikecualikan dari Pagu Efektif.
+              </div>
+              {sudahAdaModalRow.keterangan_sudah_ada && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: T.bg,
+                    border: `1px solid ${T.border}`,
+                    fontSize: 12.5,
+                    color: T.textSecondary,
+                  }}
+                >
+                  Keterangan saat ini: {sudahAdaModalRow.keterangan_sudah_ada}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <label style={labelStyle}>Keterangan Sudah Ada (opsional)</label>
+              <input
+                type="text"
+                autoFocus
+                value={sudahAdaKeterangan}
+                onChange={(e) => setSudahAdaKeterangan(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !savingSudahAda) {
+                    e.preventDefault();
+                    handleToggleSudahAda(sudahAdaModalRow, true, sudahAdaKeterangan);
+                  }
+                }}
+                placeholder="Mis. Sudah dibangun APBD 2025 / Sudah masuk Renja PUPR"
+                style={inputStyle}
+              />
+              <div style={{ fontSize: 11.5, color: T.textMuted }}>
+                Pagu usulan yang ditandai Sudah Ada akan dicoret pada tabel dan dikecualikan dari perhitungan Pagu Efektif.
+              </div>
+            </div>
+          )}
         </Modal>
       )}
     </div>

@@ -13,6 +13,9 @@ import {
   validasiTransisiPokir,
   hitungKeselarasanPokir,
   formatKodePokir,
+  jarakMeterHaversine,
+  kemiripanTeksJaccard,
+  deteksiPotensiSudahAda,
 } from './pokir-logic.js';
 import { daftarkanRutePokir } from './pokir-routes.js';
 
@@ -87,7 +90,7 @@ const USER_BAPPERIDA = {
   opd_nama: 'BAPPERIDA',
 };
 
-test('daftarkanRutePokir mendaftarkan seluruh 9 endpoint Fase 2 dan level kebijakan akses tepat', () => {
+test('daftarkanRutePokir mendaftarkan seluruh 10 endpoint POKIR dan level kebijakan akses tepat', () => {
   const { app, routes } = buatFakeApp();
   const queryDB = async () => [];
   daftarkanRutePokir(app, buatMockPool(queryDB), queryDB);
@@ -99,13 +102,14 @@ test('daftarkanRutePokir mendaftarkan seluruh 9 endpoint Fase 2 dan level kebija
     ['POST', '/api/pokir', '/api/pokir', BANKDATA],
     ['PUT', '/api/pokir/:id', '/api/pokir/7', BANKDATA],
     ['POST', '/api/pokir/impor', '/api/pokir/impor', BANKDATA],
+    ['PATCH', '/api/pokir/:id/sudah-ada', '/api/pokir/7/sudah-ada', BANKDATA],
     ['PATCH', '/api/pokir/:id/verifikasi-opd', '/api/pokir/7/verifikasi-opd', BANKDATA],
     ['PATCH', '/api/pokir/:id/status', '/api/pokir/7/status', REVIEW],
     ['DELETE', '/api/pokir/:id', '/api/pokir/7', ADMIN],
   ];
 
   const registered = new Set(routes.map((r) => `${r.method} ${r.path}`));
-  assert.equal(routes.length, 9, 'harus mendaftarkan tepat 9 endpoint Fase 2');
+  assert.equal(routes.length, 10, 'harus mendaftarkan tepat 10 endpoint POKIR');
 
   for (const [method, pattern, samplePath, expectedLevel] of daftarEkspektasi) {
     assert.ok(registered.has(`${method} ${pattern}`), `Endpoint ${method} ${pattern} harus terdaftar`);
@@ -404,4 +408,215 @@ test('GET /api/pokir otomatis memfilter opd_tujuan_id untuk OPD non-Bapperida da
   assert.ok(pokirQuery.params.includes(22), 'filter opd_tujuan_id harus memakai opd_id pengguna (22)');
   assert.ok(!pokirQuery.params.includes(14), 'tidak boleh memakai opd_tujuan_id dari query param untuk non-Bapperida');
   assert.equal(res.body.data[0].keselarasan_lokus, 'selaras_tinggi');
+});
+
+test('jarakMeterHaversine menghitung jarak akurat dalam meter dan mengembalikan null untuk koordinat tidak valid', () => {
+  assert.equal(jarakMeterHaversine(-9.635, 119.415, -9.635, 119.415), 0);
+
+  // ~0.001 derajat lintang ≈ 111 meter
+  const d111 = jarakMeterHaversine(-9.635, 119.415, -9.636, 119.415);
+  assert.ok(d111 >= 105 && d111 <= 118, `jarak ~0.001 deg harus ~111m, dapat ${d111}`);
+
+  assert.equal(jarakMeterHaversine(null, 119.415, -9.635, 119.415), null);
+  assert.equal(jarakMeterHaversine('', 119.415, -9.635, 119.415), null);
+  assert.equal(jarakMeterHaversine(-9.635, undefined, -9.635, 119.415), null);
+  assert.equal(jarakMeterHaversine(95, 119.415, -9.635, 119.415), null);
+});
+
+test('deteksiPotensiSudahAda mendeteksi spasial_titik eksisting <= 300m dan duplikat judul POKIR di kecamatan sama', () => {
+  const pokirUtama = {
+    id: 101,
+    kode_pokir: 'PKR-2027-001',
+    judul_usulan: 'Pembangunan Jalan Usaha Tani Watukarere',
+    wilayah_kode: '53.12.12',
+    lat: -9.635,
+    lng: 119.415,
+    tahun_rkpd: 2027,
+    status: 'usulan_masuk',
+  };
+
+  const allTitik = [
+    {
+      id: 1,
+      nama: 'Ruas Jalan Watukarere Eksisting',
+      kategori: 'infrastruktur_pupr',
+      status_kondisi: 'baik',
+      tahun: 2025,
+      lat: -9.6359, // ~100m
+      lng: 119.415,
+    },
+    {
+      id: 2,
+      nama: 'Rencana Jembatan Baru',
+      kategori: 'infrastruktur_pupr',
+      status_kondisi: 'rencana', // harus diabaikan
+      tahun: 2027,
+      lat: -9.635,
+      lng: 119.415,
+    },
+    {
+      id: 3,
+      nama: 'Puskesmas Jauh',
+      kategori: 'fasilitas_umum',
+      status_kondisi: 'baik',
+      tahun: 2024,
+      lat: -9.65, // > 1.5 km
+      lng: 119.415,
+    },
+  ];
+
+  const allPokir = [
+    pokirUtama,
+    {
+      id: 202,
+      kode_pokir: 'PKR-2026-014',
+      judul_usulan: 'Peningkatan Jalan Usaha Tani Desa Watukarere',
+      wilayah_kode: '53.12.12.2003', // kecamatan sama (8 char prefix 53.12.12), tanpa koordinat
+      lat: null,
+      lng: null,
+      tahun_rkpd: 2026,
+      status: 'diakomodir_rkpd',
+      sudah_ada: true,
+    },
+    {
+      id: 203,
+      kode_pokir: 'PKR-2026-099',
+      judul_usulan: 'Pembangunan Jalan Usaha Tani Watukarere',
+      wilayah_kode: '53.12.12',
+      lat: -9.635,
+      lng: 119.415,
+      tahun_rkpd: 2026,
+      status: 'ditolak', // harus diabaikan
+      sudah_ada: false,
+    },
+  ];
+
+  assert.ok(
+    kemiripanTeksJaccard(pokirUtama.judul_usulan, allPokir[1].judul_usulan) >= 0.55,
+    'kemiripan Jaccard harus >= 0.55 setelah stopword removal'
+  );
+
+  const hasil = deteksiPotensiSudahAda(pokirUtama, allPokir, allTitik);
+  assert.equal(hasil.potensi_sudah_ada, true);
+  assert.equal(hasil.indikasi_sudah_ada.length, 2);
+
+  const titikMatch = hasil.indikasi_sudah_ada.find((i) => i.tipe === 'titik_eksisting');
+  assert.ok(titikMatch, 'harus mendeteksi titik_eksisting dalam radius <= 300m');
+  assert.equal(titikMatch.id, 1);
+  assert.ok(titikMatch.jarak_meter <= 300);
+
+  const pokirMatch = hasil.indikasi_sudah_ada.find((i) => i.tipe === 'duplikat_pokir');
+  assert.ok(pokirMatch, 'harus mendeteksi duplikat_pokir berdasarkan kemiripan judul di kecamatan sama');
+  assert.equal(pokirMatch.id, 202);
+  assert.equal(pokirMatch.jarak_meter, null);
+  assert.equal(pokirMatch.sudah_ada, true);
+});
+
+test('PATCH /api/pokir/:id/sudah-ada menolak 400 keterangan kosong, 403 OPD lain, dan sukses toggle + catat pokir_riwayat', async () => {
+  const queries = [];
+  const existing = {
+    id: 15,
+    kode_pokir: 'PKR-2027-015',
+    opd_tujuan_id: 22,
+    status: 'telaah_bapperida',
+    sudah_ada: false,
+    keterangan_sudah_ada: null,
+  };
+
+  const queryDB = async (sql, params) => {
+    queries.push({ sql, params });
+    if (sql.includes('FROM pokir_usulan') && sql.includes('WHERE id = $1')) {
+      return [existing];
+    }
+    if (sql.includes('UPDATE pokir_usulan')) {
+      return [
+        {
+          ...existing,
+          sudah_ada: params[0],
+          keterangan_sudah_ada: params[1],
+          ditandai_sudah_ada_oleh: params[2],
+        },
+      ];
+    }
+    if (sql.includes('INSERT INTO pokir_riwayat')) {
+      return [
+        {
+          id: 101,
+          pokir_id: params[0],
+          status_lama: params[1],
+          status_baru: params[2],
+          aktor: params[3],
+          catatan: params[4],
+        },
+      ];
+    }
+    return [];
+  };
+
+  const { app, cari } = buatFakeApp();
+  daftarkanRutePokir(app, buatMockPool(queryDB), queryDB);
+  const handler = cari('PATCH', '/api/pokir/:id/sudah-ada');
+
+  // 1. sudah_ada: true tanpa keterangan -> 400
+  const res400 = buatRes();
+  await handler(
+    {
+      params: { id: '15' },
+      pengguna: USER_OPD_PUPR,
+      body: { sudah_ada: true, keterangan_sudah_ada: '   ' },
+    },
+    res400
+  );
+  assert.equal(res400.statusCode, 400);
+  assert.equal(res400.body.error, 'Keterangan alasan sudah ada wajib diisi');
+
+  // 2. OPD lain -> 403
+  const res403 = buatRes();
+  await handler(
+    {
+      params: { id: '15' },
+      pengguna: USER_OPD_DINKES,
+      body: { sudah_ada: true, keterangan_sudah_ada: 'Sudah dibangun 2025' },
+    },
+    res403
+  );
+  assert.equal(res403.statusCode, 403);
+
+  // 3. OPD pemilik toggle true -> 200 + pokir_riwayat
+  queries.length = 0;
+  const res200 = buatRes();
+  await handler(
+    {
+      params: { id: '15' },
+      pengguna: USER_OPD_PUPR,
+      body: { sudah_ada: true, keterangan_sudah_ada: 'Sudah terealisasi APBD 2025' },
+    },
+    res200
+  );
+  assert.equal(res200.statusCode, 200);
+  assert.equal(res200.body.data.sudah_ada, true);
+  assert.equal(res200.body.data.keterangan_sudah_ada, 'Sudah terealisasi APBD 2025');
+  const riwayatTrue = queries.find((q) => q.sql.includes('INSERT INTO pokir_riwayat'));
+  assert.ok(riwayatTrue, 'harus mencatat audit log ke pokir_riwayat');
+  assert.equal(riwayatTrue.params[1], 'telaah_bapperida');
+  assert.equal(riwayatTrue.params[2], 'telaah_bapperida');
+  assert.equal(riwayatTrue.params[4], '[SUDAH ADA] Sudah terealisasi APBD 2025');
+
+  // 4. Toggle false -> 200 + hapus keterangan + pokir_riwayat batal
+  queries.length = 0;
+  const resBatal = buatRes();
+  await handler(
+    {
+      params: { id: '15' },
+      pengguna: USER_BAPPERIDA,
+      body: { sudah_ada: false },
+    },
+    resBatal
+  );
+  assert.equal(resBatal.statusCode, 200);
+  assert.equal(resBatal.body.data.sudah_ada, false);
+  assert.equal(resBatal.body.data.keterangan_sudah_ada, null);
+  const riwayatFalse = queries.find((q) => q.sql.includes('INSERT INTO pokir_riwayat'));
+  assert.ok(riwayatFalse);
+  assert.equal(riwayatFalse.params[4], '[BATAL SUDAH ADA] Tanda sudah ada dicabut');
 });

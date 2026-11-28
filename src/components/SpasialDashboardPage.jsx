@@ -1932,7 +1932,11 @@ export default function SpasialDashboardPage({ user, showToast }) {
                     <div style={{ fontSize: 12, color: T.textMuted }}>
                       Belum ada usulan POKIR pada kecamatan ini untuk Tahun {tahun}.
                     </div>
-                  ) : (
+                  ) : (() => {
+                    const sudahAdaCount = Array.isArray(pokirDiWilayah.usulan)
+                      ? pokirDiWilayah.usulan.filter((u) => u.sudah_ada === true).length
+                      : 0;
+                    return (
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       <div
                         style={{
@@ -1951,6 +1955,11 @@ export default function SpasialDashboardPage({ user, showToast }) {
                           <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>
                             {pokirDiWilayah.jumlah} usulan
                           </div>
+                          {sudahAdaCount > 0 && (
+                            <div style={{ fontSize: 10.5, color: T.textMuted, marginTop: 1 }}>
+                              {sudahAdaCount} sudah ada
+                            </div>
+                          )}
                         </div>
                         <div style={{ textAlign: "right" }}>
                           <div style={{ fontSize: 10.5, color: T.textMuted }}>Total Pagu Indikatif</div>
@@ -1973,19 +1982,44 @@ export default function SpasialDashboardPage({ user, showToast }) {
                                 fontSize: 12,
                               }}
                             >
-                              <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "baseline" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
                                 <span style={{ fontWeight: 600, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                   {p.judul_usulan}
                                 </span>
-                                <span style={{ fontSize: 10.5, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: POKIR_TITIK_META.color, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
-                                  {p.kode_pokir}
-                                </span>
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                                  {p.sudah_ada === true && (
+                                    <span
+                                      title={p.keterangan_sudah_ada || "Sudah ada / eksisting"}
+                                      style={{
+                                        fontSize: 9.5,
+                                        fontWeight: 700,
+                                        padding: "1px 5px",
+                                        borderRadius: 99,
+                                        background: isDark ? "#334155" : "#E2E8F0",
+                                        color: isDark ? "#E2E8F0" : "#334155",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      Sudah Ada
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: 10.5, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: p.sudah_ada === true ? "#64748b" : POKIR_TITIK_META.color, fontVariantNumeric: "tabular-nums" }}>
+                                    {p.kode_pokir}
+                                  </span>
+                                </div>
                               </div>
                               <div style={{ display: "flex", justifyContent: "space-between", gap: 6, fontSize: 11, color: T.textMuted, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
                                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                   {p.opd_nama || p.nama_pengusul || "—"}
                                 </span>
-                                <span style={{ fontWeight: 600, color: T.textSecondary, whiteSpace: "nowrap" }}>
+                                <span
+                                  style={{
+                                    fontWeight: 600,
+                                    color: p.sudah_ada === true ? T.textMuted : T.textSecondary,
+                                    textDecoration: p.sudah_ada === true ? "line-through" : "none",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
                                   {fmtRupiah(p.pagu_indikatif)}
                                 </span>
                               </div>
@@ -1994,7 +2028,8 @@ export default function SpasialDashboardPage({ user, showToast }) {
                         </div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
 
                 {/* Catatan Desk Renja & Rekomendasi OPD */}
