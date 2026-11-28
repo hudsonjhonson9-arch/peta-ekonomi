@@ -5,6 +5,7 @@ import { Icon, Badge } from "./ui.jsx";
 import { Select } from "./customControls.jsx";
 import * as XLSX from "xlsx";
 import SumbaBaratMap from "./SumbaBaratMap.jsx";
+import PetaInteraktifSumbaBarat, { KATEGORI_TITIK } from "./PetaInteraktifSumbaBarat.jsx";
 import GrafikDataset from "./GrafikDataset.jsx";
 import { PortalNavbar, PortalHero, SectionHead, DatasetCard, portalVars } from "./PortalChrome.jsx";
 import { kitVars } from "./pageKit.jsx";
@@ -33,6 +34,673 @@ function getEmbedDriveUrl(url) {
     return `https://drive.google.com/file/d/${match[1]}/preview`;
   }
   return url;
+}
+
+const KATEGORI_TITIK_KEYS = Object.keys(KATEGORI_TITIK);
+
+function formatAngkaPublik(val, digits = 2) {
+  const n = Number(val);
+  if (val === null || val === undefined || val === "" || !Number.isFinite(n)) return "—";
+  return n.toLocaleString("id-ID", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
+}
+
+function PetaTematikPublikSection({ T, isDark, isMobile }) {
+  const [katalog, setKatalog] = useState({
+    indikator: [],
+    tahun_tersedia: [],
+    ringkasan_titik: [],
+  });
+  const [loadingKatalog, setLoadingKatalog] = useState(true);
+  const [selectedTahun, setSelectedTahun] = useState("");
+  const [selectedIndikatorKey, setSelectedIndikatorKey] = useState("");
+  const [selectedKategori, setSelectedKategori] = useState(() => [...KATEGORI_TITIK_KEYS]);
+
+  const [overlay, setOverlay] = useState({ dataset: null, wilayah: [], titik: [] });
+  const [loadingOverlay, setLoadingOverlay] = useState(false);
+  const [errorPeta, setErrorPeta] = useState("");
+  const [selectedKode, setSelectedKode] = useState(null);
+  const initializedRef = useRef(false);
+
+  // Muat katalog indikator terbuka & ringkasan titik terbuka (diperbarui saat tahun berubah)
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingKatalog(true);
+    const qs = selectedTahun ? `?tahun=${encodeURIComponent(selectedTahun)}` : "";
+    fetch(`/api/publik/spasial/katalog${qs}`, { cache: "no-store" })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        const indikator = Array.isArray(data?.indikator) ? data.indikator : [];
+        const tahunTersedia = Array.isArray(data?.tahun_tersedia) ? data.tahun_tersedia : [];
+        const ringkasanTitik = Array.isArray(data?.ringkasan_titik) ? data.ringkasan_titik : [];
+        setKatalog({ indikator, tahun_tersedia: tahunTersedia, ringkasan_titik: ringkasanTitik });
+        setErrorPeta("");
+
+        if (!initializedRef.current) {
+          initializedRef.current = true;
+          if (tahunTersedia.length > 0) {
+            setSelectedTahun(String(tahunTersedia[0]));
+          }
+          if (indikator.length > 0) {
+            const first = indikator[0];
+            setSelectedIndikatorKey(`${first.dataset_id}::${first.field_key}`);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setErrorPeta("Gagal memuat katalog peta tematik publik.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingKatalog(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTahun]);
+
+  const activeIndikator = useMemo(() => {
+    if (!selectedIndikatorKey) return null;
+    return (
+      katalog.indikator.find(
+        (item) => `${item.dataset_id}::${item.field_key}` === selectedIndikatorKey
+      ) || null
+    );
+  }, [katalog.indikator, selectedIndikatorKey]);
+
+  // Muat overlay 1 indikator koroplet + titik terbuka
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingOverlay(true);
+    const params = new URLSearchParams();
+    if (selectedTahun) params.set("tahun", selectedTahun);
+    if (activeIndikator) {
+      params.set("dataset_id", String(activeIndikator.dataset_id));
+      params.set("field_key", activeIndikator.field_key);
+      if (activeIndikator.default_agregasi) {
+        params.set("agregasi", activeIndikator.default_agregasi);
+      }
+    }
+    if (selectedKategori.length > 0 && selectedKategori.length < KATEGORI_TITIK_KEYS.length) {
+      params.set("kategori_titik", selectedKategori.join(","));
+    }
+
+    const qs = params.toString();
+    fetch(`/api/publik/spasial/overlay${qs ? `?${qs}` : ""}`, { cache: "no-store" })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setOverlay({
+          dataset: data?.dataset || null,
+          wilayah: Array.isArray(data?.wilayah) ? data.wilayah : [],
+          titik: Array.isArray(data?.titik) ? data.titik : [],
+        });
+        setErrorPeta("");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setErrorPeta("Gagal memuat data peta tematik publik.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingOverlay(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTahun, activeIndikator, selectedKategori]);
+
+  const ringkasanTitikMap = useMemo(() => {
+    const map = {};
+    (katalog.ringkasan_titik || []).forEach((r) => {
+      if (r?.kategori) map[r.kategori] = Number(r.jumlah || 0);
+    });
+    return map;
+  }, [katalog.ringkasan_titik]);
+
+  const activeTitikList = useMemo(() => {
+    if (selectedKategori.length === 0) return [];
+    const allowed = new Set(selectedKategori);
+    return (overlay.titik || [])
+      .filter((t) => allowed.has(t.kategori && KATEGORI_TITIK[t.kategori] ? t.kategori : "lainnya"))
+      .map((t) => ({
+        ...t,
+        kondisi: t.kondisi || t.status_kondisi || "",
+      }));
+  }, [overlay.titik, selectedKategori]);
+
+  const titikCountByKecamatan = useMemo(() => {
+    const counts = {};
+    activeTitikList.forEach((t) => {
+      const kec = String(t.wilayah_kode || "").trim().slice(0, 8);
+      if (kec) counts[kec] = (counts[kec] || 0) + 1;
+    });
+    return counts;
+  }, [activeTitikList]);
+
+  const wilayahData = useMemo(() => {
+    return (overlay.wilayah || []).map((w) => ({
+      ...w,
+      jumlah_titik: titikCountByKecamatan[w.wilayah_kode] || 0,
+    }));
+  }, [overlay.wilayah, titikCountByKecamatan]);
+
+  const sortedWilayah = useMemo(() => {
+    return [...wilayahData].sort((a, b) => {
+      const aHas = a.nilai !== null && a.nilai !== undefined && !Number.isNaN(Number(a.nilai));
+      const bHas = b.nilai !== null && b.nilai !== undefined && !Number.isNaN(Number(b.nilai));
+      if (aHas && bHas) return Number(b.nilai) - Number(a.nilai);
+      if (aHas) return -1;
+      if (bHas) return 1;
+      return String(a.nama_wilayah || "").localeCompare(String(b.nama_wilayah || ""), "id");
+    });
+  }, [wilayahData]);
+
+  const selectedWilayah = useMemo(() => {
+    if (!selectedKode) return null;
+    return wilayahData.find((w) => w.wilayah_kode === selectedKode) || null;
+  }, [wilayahData, selectedKode]);
+
+  const selectedWilayahTitik = useMemo(() => {
+    if (!selectedKode) return [];
+    return activeTitikList.filter(
+      (t) => String(t.wilayah_kode || "").trim().slice(0, 8) === selectedKode
+    );
+  }, [activeTitikList, selectedKode]);
+
+  const tahunOptions = useMemo(() => {
+    return [
+      { value: "", label: "Semua Tahun" },
+      ...(katalog.tahun_tersedia || []).map((th) => ({
+        value: String(th),
+        label: `Tahun ${th}`,
+      })),
+    ];
+  }, [katalog.tahun_tersedia]);
+
+  const indikatorOptions = useMemo(() => {
+    const byOpd = new Map();
+    (katalog.indikator || []).forEach((item) => {
+      const opd = item.opd_nama || "Perangkat Daerah";
+      if (!byOpd.has(opd)) byOpd.set(opd, []);
+      byOpd.get(opd).push({
+        value: `${item.dataset_id}::${item.field_key}`,
+        label:
+          item.field_label && item.field_label !== item.nama_dataset
+            ? `${item.nama_dataset} — ${item.field_label}`
+            : item.nama_dataset,
+        sub: item.satuan ? `Satuan: ${item.satuan}` : undefined,
+      });
+    });
+    const groups = [{ value: "", label: "Tanpa indikator (batas wilayah saja)" }];
+    byOpd.forEach((opts, opd) => {
+      groups.push({ group: opd, options: opts });
+    });
+    return groups;
+  }, [katalog.indikator]);
+
+  const toggleKategori = (key) => {
+    setSelectedKategori((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const satuanAktif = overlay.dataset?.satuan || activeIndikator?.satuan || "";
+  const surfaceBg = T.cardBg || T.card;
+  const subtleBg = isDark ? "rgba(255,255,255,0.03)" : "#FAF8F5";
+
+  return (
+    <div id="bagian-peta" className="pp-anchor" style={{ maxWidth: 1240, margin: "0 auto", padding: "56px 24px 16px" }}>
+      <h1 style={{ fontSize: 26, fontWeight: 800, color: T.text, margin: "0 0 6px" }}>
+        Peta Tematik Daerah Kabupaten Sumba Barat
+      </h1>
+      <p style={{ fontSize: 13.5, color: T.textMuted, margin: "0 0 20px" }}>
+        Visualisasi interaktif indikator terbuka per kecamatan dan sebaran titik lokasi publik (baca-saja)
+      </p>
+
+      {/* Panel Kontrol Filter */}
+      <div
+        style={{
+          background: surfaceBg,
+          border: `1px solid ${T.border}`,
+          borderRadius: 14,
+          padding: 16,
+          boxShadow: T.shadow,
+          marginBottom: 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 14,
+        }}
+      >
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: isMobile ? "1fr" : "180px minmax(0, 1fr)",
+            gap: 12,
+            alignItems: "end",
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: T.textMuted, marginBottom: 6 }}>
+              Tahun Data
+            </div>
+            <Select
+              fullWidth
+              value={selectedTahun}
+              onChange={(val) => setSelectedTahun(val)}
+              options={tahunOptions}
+              placeholder="Pilih Tahun"
+              disabled={loadingKatalog && katalog.tahun_tersedia.length === 0}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: T.textMuted, marginBottom: 6 }}>
+              Indikator Koroplet (Dataset Terbuka & Disetujui)
+            </div>
+            <Select
+              fullWidth
+              searchable
+              value={selectedIndikatorKey}
+              onChange={(val) => setSelectedIndikatorKey(val)}
+              options={indikatorOptions}
+              placeholder={
+                loadingKatalog
+                  ? "Memuat daftar indikator terbuka..."
+                  : katalog.indikator.length === 0
+                  ? "Belum ada indikator spasial terbuka"
+                  : "— Pilih indikator koroplet —"
+              }
+              disabled={loadingKatalog && katalog.indikator.length === 0}
+            />
+          </div>
+        </div>
+
+        {/* Toggle Kategori Titik Terbuka */}
+        <div style={{ borderTop: `1px solid ${T.border}`, paddingTop: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: T.textMuted }}>
+              Layer Titik Publik Terbuka
+            </span>
+            <span style={{ fontSize: 11.5, color: T.textMuted, fontVariantNumeric: "tabular-nums" }}>
+              {activeTitikList.length.toLocaleString("id-ID")} titik ditampilkan
+            </span>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {KATEGORI_TITIK_KEYS.map((key) => {
+              const meta = KATEGORI_TITIK[key];
+              const checked = selectedKategori.includes(key);
+              const count = ringkasanTitikMap[key] || 0;
+              return (
+                <label
+                  key={key}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 7,
+                    padding: "6px 10px",
+                    borderRadius: 8,
+                    border: `1px solid ${checked ? meta.color : T.border}`,
+                    background: checked ? (isDark ? "rgba(255,255,255,0.06)" : "#FFFFFF") : subtleBg,
+                    cursor: "pointer",
+                    fontSize: 12,
+                    fontWeight: checked ? 600 : 500,
+                    color: checked ? T.text : T.textMuted,
+                    userSelect: "none",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleKategori(key)}
+                    style={{ accentColor: meta.color, margin: 0, cursor: "pointer" }}
+                  />
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: "50%",
+                      background: meta.color,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{meta.label}</span>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: T.textMuted,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    ({count})
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {errorPeta && (
+        <div
+          style={{
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            border: "1px solid #FCA5A5",
+            background: isDark ? "rgba(220,38,38,0.12)" : "#FEF2F2",
+            color: isDark ? "#FCA5A5" : "#991B1B",
+            fontSize: 12.5,
+            fontWeight: 600,
+          }}
+        >
+          {errorPeta}
+        </div>
+      )}
+
+      {/* Peta Interaktif + Panel Ringkasan Kecamatan */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: isMobile ? "1fr" : "minmax(0, 1fr) 350px",
+          gap: 16,
+          alignItems: "start",
+        }}
+      >
+        <div
+          style={{
+            background: surfaceBg,
+            border: `1px solid ${T.border}`,
+            borderRadius: 14,
+            padding: 12,
+            boxShadow: T.shadow,
+          }}
+        >
+          <PetaInteraktifSumbaBarat
+            readOnly
+            mode="indikator"
+            levelWilayah="kecamatan"
+            wilayahData={wilayahData}
+            titikList={activeTitikList}
+            selectedKode={selectedKode}
+            onSelectWilayah={({ kode }) =>
+              setSelectedKode((prev) => (prev === kode ? null : kode))
+            }
+            satuan={satuanAktif}
+            height={isMobile ? 380 : 520}
+          />
+        </div>
+
+        {/* Panel Ringkas Nilai per Kecamatan */}
+        <div
+          style={{
+            background: surfaceBg,
+            border: `1px solid ${T.border}`,
+            borderRadius: 14,
+            padding: 16,
+            boxShadow: T.shadow,
+            display: "flex",
+            flexDirection: "column",
+            gap: 14,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 14, fontWeight: 800, color: T.text, lineHeight: 1.35 }}>
+              {overlay.dataset?.nama || activeIndikator?.nama_dataset || "Ringkasan per Kecamatan"}
+            </div>
+            <div style={{ fontSize: 12, color: T.textMuted, marginTop: 3 }}>
+              {activeIndikator
+                ? `${activeIndikator.field_label} · ${overlay.dataset?.opd_nama || activeIndikator.opd_nama}${selectedTahun ? ` · ${selectedTahun}` : ""}`
+                : selectedTahun
+                ? `Batas administrasi kecamatan · Tahun ${selectedTahun}`
+                : "Klik poligon peta atau baris kecamatan untuk melihat detail"}
+            </div>
+          </div>
+
+          {loadingOverlay ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <div
+                  key={i}
+                  style={{
+                    height: 36,
+                    borderRadius: 8,
+                    background: isDark ? "rgba(255,255,255,0.06)" : "#F1F5F9",
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {sortedWilayah.map((w) => {
+                const isSelected = selectedKode === w.wilayah_kode;
+                const hasVal =
+                  w.nilai !== null && w.nilai !== undefined && !Number.isNaN(Number(w.nilai));
+                return (
+                  <button
+                    key={w.wilayah_kode}
+                    type="button"
+                    onClick={() =>
+                      setSelectedKode((prev) => (prev === w.wilayah_kode ? null : w.wilayah_kode))
+                    }
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "9px 11px",
+                      borderRadius: 9,
+                      border: `1px solid ${isSelected ? T.primary : T.border}`,
+                      background: isSelected
+                        ? isDark
+                          ? "rgba(191,136,104,0.16)"
+                          : "rgba(77,30,4,0.06)"
+                        : subtleBg,
+                      cursor: "pointer",
+                      color: T.text,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: isSelected ? 700 : 600, color: T.text }}>
+                        {w.nama_wilayah}
+                      </div>
+                      {w.jumlah_titik > 0 && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: T.textMuted,
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {w.jumlah_titik} titik publik
+                        </div>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: hasVal ? T.text : T.textMuted,
+                        fontVariantNumeric: "tabular-nums",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {hasVal
+                        ? `${formatAngkaPublik(w.nilai, 2)}${satuanAktif ? ` ${satuanAktif}` : ""}`
+                        : "—"}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Detail Kecamatan Terpilih */}
+          {selectedWilayah && (
+            <div
+              style={{
+                borderTop: `1px solid ${T.border}`,
+                paddingTop: 12,
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 800, color: T.text }}>
+                  {selectedWilayah.nama_wilayah}
+                </div>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: T.textMuted,
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {selectedWilayah.wilayah_kode}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  padding: "9px 11px",
+                  borderRadius: 9,
+                  background: subtleBg,
+                  border: `1px solid ${T.border}`,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 12, color: T.textMuted }}>
+                  {activeIndikator?.field_label || "Nilai Indikator"}
+                </span>
+                <span
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 800,
+                    color: T.text,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {selectedWilayah.nilai !== null && selectedWilayah.nilai !== undefined
+                    ? `${formatAngkaPublik(selectedWilayah.nilai, 2)}${satuanAktif ? ` ${satuanAktif}` : ""}`
+                    : "Belum ada data"}
+                </span>
+              </div>
+
+              <div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: T.textMuted,
+                    marginBottom: 6,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  Titik Publik di {selectedWilayah.nama_wilayah} ({selectedWilayahTitik.length})
+                </div>
+                {selectedWilayahTitik.length === 0 ? (
+                  <div style={{ fontSize: 12, color: T.textMuted }}>
+                    Tidak ada titik publik terbuka pada filter aktif.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                      maxHeight: 210,
+                      overflowY: "auto",
+                    }}
+                  >
+                    {selectedWilayahTitik.map((t) => {
+                      const katMeta = KATEGORI_TITIK[t.kategori] || KATEGORI_TITIK.lainnya;
+                      return (
+                        <div
+                          key={t.id}
+                          style={{
+                            padding: "8px 10px",
+                            borderRadius: 8,
+                            border: `1px solid ${T.border}`,
+                            background: subtleBg,
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, color: T.text, lineHeight: 1.3 }}>
+                            {t.nama}
+                          </div>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              marginTop: 3,
+                              fontSize: 11,
+                              color: T.textMuted,
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 7,
+                                height: 7,
+                                borderRadius: "50%",
+                                background: katMeta.color,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span>{katMeta.label}</span>
+                            {t.opd_nama ? <span>· {t.opd_nama}</span> : null}
+                          </div>
+                          {(t.alamat || t.nama_desa_kelurahan) && (
+                            <div style={{ fontSize: 11, color: T.textMuted, marginTop: 2 }}>
+                              {t.alamat || t.nama_desa_kelurahan}
+                            </div>
+                          )}
+                          {t.nilai_kuantitatif !== null &&
+                            t.nilai_kuantitatif !== undefined &&
+                            t.nilai_kuantitatif !== "" && (
+                              <div
+                                style={{
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  color: T.text,
+                                  marginTop: 3,
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {formatAngkaPublik(t.nilai_kuantitatif, 2)}
+                                {t.satuan ? ` ${t.satuan}` : ""}
+                              </div>
+                            )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function PortalPublikLengkap({ onLoginClick, user = null }) {
@@ -1801,23 +2469,8 @@ export default function PortalPublikLengkap({ onLoginClick, user = null }) {
         </div>
       )}
 
-      {/* ── 4b. PETA WILAYAH ── */}
-      {landing && (
-        <div id="bagian-peta" className="pp-anchor" style={{ maxWidth: 1240, margin: "0 auto", padding: "56px 24px 16px" }}>
-          <h1 style={{ fontSize: 26, fontWeight: 800, color: T.text, margin: "0 0 6px" }}>Peta Wilayah Kabupaten Sumba Barat</h1>
-          <p style={{ fontSize: 13.5, color: T.textMuted, margin: "0 0 24px" }}>
-            Batas administrasi kecamatan berdasarkan kode wilayah Kemendagri 53.12
-          </p>
-          <div style={{ background: T.cardBg || T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: 20, boxShadow: T.shadow }}>
-            <SumbaBaratMap
-              mode="wilayah"
-              title="Peta Administrasi Kecamatan"
-              subtitle="Arahkan kursor ke poligon kecamatan untuk melihat nama dan jumlah desa"
-              height={460}
-            />
-          </div>
-        </div>
-      )}
+      {/* ── 4b. PETA TEMATIK DAERAH (BACA-SAJA) ── */}
+      {landing && <PetaTematikPublikSection T={T} isDark={isDark} isMobile={isMobile} />}
 
       {/* ── 5. BANDINGKAN INDIKATOR ── */}
       {landing && (
