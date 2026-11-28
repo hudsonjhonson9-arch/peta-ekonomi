@@ -591,6 +591,8 @@ jalankanMigration('tahap_2', [
   .then(() => jalankanMigration('tahap_26', ['agenda_surat_masuk', 'agenda_disposisi', 'agenda_surat_keluar', 'agenda_sppd']))
   // Kolom baru (bukan tabel), jadi tanpaFallback: kegagalan harus terlihat di log.
   .then(() => jalankanMigration('tahap_27', [], true))
+  // Tahap 28: tabel spasial, skenario lokus RKPD, dan manajemen POKIR DPRD.
+  .then(() => jalankanMigration('tahap_28', ['spasial_titik', 'rkpd_skenario_lokus', 'rkpd_skenario_catatan', 'pokir_usulan', 'pokir_riwayat'], true))
   .then(jalankanSeed)
   // Impor bawaan standar harga SIPD (db/standar_harga_sipd_<jenis>_<tahun>.xlsx).
   // Setelah tahap_13 karena merge-nya menarget index unik tahap_13. Gagal di
