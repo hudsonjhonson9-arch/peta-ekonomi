@@ -69,6 +69,7 @@ import PengaturanWebsitePage from "./components/PengaturanWebsitePage.jsx";
 import PortalPublikLengkap from "./components/PortalPublikLengkap.jsx";
 import DokumentasiApiPage from "./components/DokumentasiApiPage.jsx";
 import SpasialDashboardPage from "./components/SpasialDashboardPage.jsx";
+import PokirPage from "./components/PokirPage.jsx";
 import AgendaSuratPage from "./components/agenda/AgendaSuratPage.jsx";
 import AgendaSppdPage from "./components/agenda/AgendaSppdPage.jsx";
 import { isOpdBapperidaFrontend } from "./data.js";
@@ -336,7 +337,7 @@ export default function App() {
 
   useEffect(() => {
     const isProdusen = user?.role === "Operator Bank Data" || user?.role === "Produsen Data";
-    const allowed = ["dashboard", "dashboard-arsip", "dashboard-satudata", "bankdata", "spm", "spasial", "akun", "publik", "dokumentasi-api"];
+    const allowed = ["dashboard", "dashboard-arsip", "dashboard-satudata", "bankdata", "spm", "spasial", "pokir", "akun", "publik", "dokumentasi-api"];
     if (isProdusen && page && !allowed.includes(page)) {
       setPage("dashboard");
       try {
@@ -1320,6 +1321,7 @@ export default function App() {
                   {page === "pengaturan-website" && "Pengaturan Website"}
                   {page === "dokumentasi-api" && "Dokumentasi API (SDPDN)"}
                   {page === "spasial" && "Dasbor Satu Data Spasial"}
+                  {page === "pokir" && "Manajemen POKIR DPRD"}
                 </div>
               )}
             </div>
@@ -1358,7 +1360,7 @@ export default function App() {
               "bankdata", "kertas-kerja", "screening", "standar-harga", "pengguna",
               "kategori-dokumen", "sektor", "audit", "spm", "master-satudata",
               "kelola-konten", "monitoring", "kelola-role", "akun", "pengaturan-website",
-              "dokumentasi-api", "spasial", "agenda-surat", "register-sppd", "progres-perencanaan"
+              "dokumentasi-api", "spasial", "pokir", "agenda-surat", "register-sppd", "progres-perencanaan"
             ].includes(page) || page === "dashboard" || page === "dashboard-arsip" || page === "dashboard-satudata") && !viewDoc && (
                 <Dashboard user={user} docs={docs} onNav={goPage} onView={openDoc} sectors={sectors} categories={categories} activePage={page} />
               )}
@@ -1386,6 +1388,9 @@ export default function App() {
             )}
             {page === "spasial" && (
               <SpasialDashboardPage user={user} showToast={showToast} />
+            )}
+            {page === "pokir" && (
+              <PokirPage user={user} showToast={showToast} />
             )}
             {isBapperida && page === "dokumen" && !viewDoc && (
               <DocList docs={docs} onView={openDoc} onNav={goPage} user={user} categories={categories} sectors={sectors} bidangs={bidangs} loading={docsLoading} onBulkAction={handleBulkAction} />
