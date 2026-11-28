@@ -23,6 +23,38 @@ export const KATEGORI_TITIK = {
   lainnya: { label: "Lainnya", color: "#475569" },
 };
 
+// Kategori khusus internal (terpisah dari KATEGORI_TITIK agar tidak bocor ke Portal Publik)
+export const POKIR_TITIK_META = {
+  label: "Usulan POKIR DPRD",
+  color: "#9333EA",
+};
+
+const STATUS_POKIR_LABEL = {
+  usulan_masuk: "Usulan Masuk",
+  telaah_bapperida: "Telaah Bapperida",
+  verifikasi_opd: "Verifikasi OPD",
+  diakomodir_rkpd: "Diakomodir RKPD",
+  ditunda: "Ditunda",
+  ditolak: "Ditolak",
+};
+
+const KESELARASAN_POKIR_META = {
+  selaras_tinggi: { label: "Selaras Tinggi", bg: "#DCFCE7", color: "#166534" },
+  selaras_sedang: { label: "Selaras Sedang", bg: "#FEF3C7", color: "#92400E" },
+  belum_selaras: { label: "Belum Selaras", bg: "#F1F5F9", color: "#475569" },
+};
+
+function getKategoriMeta(kategori) {
+  if (kategori === "pokir_dprd") return POKIR_TITIK_META;
+  return KATEGORI_TITIK[kategori] || KATEGORI_TITIK.lainnya;
+}
+
+function formatRupiah(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "Rp 0";
+  return `Rp ${Math.round(n).toLocaleString("id-ID")}`;
+}
+
 const CHOROPLETH_RAMP = ["#fef3c7", "#fdba74", "#ea580c", "#9a3412"];
 const NO_DATA_COLOR = "#f1f5f9";
 const DEFAULT_CENTER = [-9.6, 119.37];
@@ -262,6 +294,10 @@ export default function PetaInteraktifSumbaBarat({
   const activeKategoriKeys = useMemo(() => {
     const set = new Set();
     (titikList || []).forEach((t) => {
+      if (t.kategori === "pokir_dprd") {
+        set.add("pokir_dprd");
+        return;
+      }
       const k = t.kategori && KATEGORI_TITIK[t.kategori] ? t.kategori : "lainnya";
       set.add(k);
     });
@@ -558,54 +594,92 @@ export default function PetaInteraktifSumbaBarat({
       const lng = Number(titik.longitude ?? titik.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
-      const katKey = titik.kategori && KATEGORI_TITIK[titik.kategori] ? titik.kategori : "lainnya";
-      const katMeta = KATEGORI_TITIK[katKey];
+      const isPokir = titik.kategori === "pokir_dprd";
+      const katMeta = getKategoriMeta(titik.kategori);
 
       const marker = L.circleMarker([lat, lng], {
-        radius: 7,
+        radius: isPokir ? 8 : 7,
         fillColor: katMeta.color,
         color: "#FFFFFF",
-        weight: 2,
+        weight: isPokir ? 2.5 : 2,
         opacity: 1,
-        fillOpacity: 0.92,
+        fillOpacity: isPokir ? 0.95 : 0.92,
       });
 
       const opdLabel = titik.opd_nama || titik.nama_opd || titik.opd || "-";
-      const nilaiStr =
-        titik.nilai_kuantitatif !== null &&
-        titik.nilai_kuantitatif !== undefined &&
-        titik.nilai_kuantitatif !== ""
-          ? `${formatNum(titik.nilai_kuantitatif, 2)}${titik.satuan ? ` ${escapeHtml(titik.satuan)}` : ""}`
-          : null;
+      let popupHtml = "";
 
-      const popupHtml = `
-        <div style="font-family: 'Plus Jakarta Sans', system-ui, sans-serif; min-width: 210px; max-width: 270px; color: #0F172A;">
-          <div style="font-weight: 700; font-size: 13px; margin-bottom: 4px; line-height: 1.3;">
-            ${escapeHtml(titik.nama || "Titik Spasial")}
-          </div>
-          <div style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #475569; margin-bottom: 6px;">
-            <span style="display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: ${katMeta.color}; flex-shrink: 0;"></span>
-            <span>${escapeHtml(katMeta.label)}${titik.sub_kategori ? ` · ${escapeHtml(titik.sub_kategori)}` : ""}</span>
-          </div>
-          <div style="font-size: 11.5px; line-height: 1.5; color: #334155;">
-            ${titik.kondisi ? `<div><strong>Kondisi:</strong> ${escapeHtml(titik.kondisi)}</div>` : ""}
-            <div><strong>OPD:</strong> ${escapeHtml(opdLabel)}</div>
-            ${
-              nilaiStr
-                ? `<div style="font-variant-numeric: tabular-nums;"><strong>Nilai:</strong> ${nilaiStr}</div>`
-                : ""
-            }
-            ${
-              titik.alamat || titik.nama_wilayah
-                ? `<div><strong>Lokasi:</strong> ${escapeHtml(titik.alamat || titik.nama_wilayah)}</div>`
-                : ""
-            }
-            <div style="margin-top: 4px; font-size: 11px; color: #64748B; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;">
-              ${lat.toFixed(6)}, ${lng.toFixed(6)}
+      if (isPokir) {
+        const pengusulText = [titik.nama_pengusul, titik.fraksi].filter(Boolean).join(" · ") || "-";
+        const statusLabel = STATUS_POKIR_LABEL[titik.status] || titik.status || "-";
+        const selarasMeta =
+          KESELARASAN_POKIR_META[titik.keselarasan_lokus] || KESELARASAN_POKIR_META.belum_selaras;
+        popupHtml = `
+          <div style="font-family: 'Plus Jakarta Sans', system-ui, sans-serif; min-width: 230px; max-width: 290px; color: #0F172A;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;">
+              <span style="font-size: 11px; font-weight: 700; color: ${katMeta.color}; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;">
+                ${escapeHtml(titik.kode_pokir || "POKIR")}
+              </span>
+              <span style="font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; background: ${selarasMeta.bg}; color: ${selarasMeta.color};">
+                ${escapeHtml(selarasMeta.label)}
+              </span>
+            </div>
+            <div style="font-weight: 700; font-size: 13px; margin-bottom: 5px; line-height: 1.3;">
+              ${escapeHtml(titik.judul_usulan || titik.nama || "Usulan POKIR DPRD")}
+            </div>
+            <div style="font-size: 11.5px; line-height: 1.55; color: #334155;">
+              <div><strong>Pengusul:</strong> ${escapeHtml(pengusulText)}</div>
+              <div><strong>OPD Tujuan:</strong> ${escapeHtml(opdLabel)}</div>
+              <div style="font-variant-numeric: tabular-nums;"><strong>Pagu:</strong> ${escapeHtml(formatRupiah(titik.pagu_indikatif))}</div>
+              <div><strong>Status:</strong> ${escapeHtml(statusLabel)}</div>
+              ${
+                titik.alamat || titik.nama_desa_kelurahan
+                  ? `<div><strong>Lokasi:</strong> ${escapeHtml(titik.alamat || titik.nama_desa_kelurahan)}</div>`
+                  : ""
+              }
+              <div style="margin-top: 4px; font-size: 11px; color: #64748B; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;">
+                ${lat.toFixed(6)}, ${lng.toFixed(6)}
+              </div>
             </div>
           </div>
-        </div>
-      `;
+        `;
+      } else {
+        const nilaiStr =
+          titik.nilai_kuantitatif !== null &&
+          titik.nilai_kuantitatif !== undefined &&
+          titik.nilai_kuantitatif !== ""
+            ? `${formatNum(titik.nilai_kuantitatif, 2)}${titik.satuan ? ` ${escapeHtml(titik.satuan)}` : ""}`
+            : null;
+
+        popupHtml = `
+          <div style="font-family: 'Plus Jakarta Sans', system-ui, sans-serif; min-width: 210px; max-width: 270px; color: #0F172A;">
+            <div style="font-weight: 700; font-size: 13px; margin-bottom: 4px; line-height: 1.3;">
+              ${escapeHtml(titik.nama || "Titik Spasial")}
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #475569; margin-bottom: 6px;">
+              <span style="display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: ${katMeta.color}; flex-shrink: 0;"></span>
+              <span>${escapeHtml(katMeta.label)}${titik.sub_kategori ? ` · ${escapeHtml(titik.sub_kategori)}` : ""}</span>
+            </div>
+            <div style="font-size: 11.5px; line-height: 1.5; color: #334155;">
+              ${titik.kondisi ? `<div><strong>Kondisi:</strong> ${escapeHtml(titik.kondisi)}</div>` : ""}
+              <div><strong>OPD:</strong> ${escapeHtml(opdLabel)}</div>
+              ${
+                nilaiStr
+                  ? `<div style="font-variant-numeric: tabular-nums;"><strong>Nilai:</strong> ${nilaiStr}</div>`
+                  : ""
+              }
+              ${
+                titik.alamat || titik.nama_wilayah
+                  ? `<div><strong>Lokasi:</strong> ${escapeHtml(titik.alamat || titik.nama_wilayah)}</div>`
+                  : ""
+              }
+              <div style="margin-top: 4px; font-size: 11px; color: #64748B; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;">
+                ${lat.toFixed(6)}, ${lng.toFixed(6)}
+              </div>
+            </div>
+          </div>
+        `;
+      }
 
       marker.bindPopup(popupHtml, { maxWidth: 290 });
       marker.on("click", (e) => {
@@ -849,7 +923,7 @@ export default function PetaInteraktifSumbaBarat({
             <div style={{ fontWeight: 700, marginBottom: 4, fontSize: 11 }}>Titik OPD</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
               {activeKategoriKeys.map((k) => {
-                const meta = KATEGORI_TITIK[k];
+                const meta = getKategoriMeta(k);
                 return (
                   <div key={k} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     <span

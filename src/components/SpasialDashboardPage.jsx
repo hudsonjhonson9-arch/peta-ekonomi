@@ -4,7 +4,10 @@ import { api } from "../hooks.js";
 import { isOpdBapperidaFrontend } from "../data.js";
 import useResponsive from "../useResponsive.js";
 import { Icon, Modal, Button, Select } from "./ui.jsx";
-import PetaInteraktifSumbaBarat, { KATEGORI_TITIK } from "./PetaInteraktifSumbaBarat.jsx";
+import PetaInteraktifSumbaBarat, {
+  KATEGORI_TITIK,
+  POKIR_TITIK_META,
+} from "./PetaInteraktifSumbaBarat.jsx";
 import {
   eksporSkenarioPdf,
   eksporSkenarioExcel,
@@ -37,6 +40,18 @@ const PRIORITAS_META = {
 };
 
 const ALL_KATEGORI_KEYS = Object.keys(KATEGORI_TITIK);
+
+const KESELARASAN_META = {
+  selaras_tinggi: { label: "Selaras Tinggi", color: "#166534", bg: "#dcfce7", darkBg: "#14532d", darkColor: "#86efac" },
+  selaras_sedang: { label: "Selaras Sedang", color: "#92400e", bg: "#fef3c7", darkBg: "#451a03", darkColor: "#fcd34d" },
+  belum_selaras: { label: "Belum Selaras", color: "#475569", bg: "#f1f5f9", darkBg: "#1e293b", darkColor: "#cbd5e1" },
+};
+
+function fmtRupiah(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "Rp 0";
+  return `Rp ${Math.round(n).toLocaleString("id-ID")}`;
+}
 
 function fmtNum(val, digits = 2) {
   if (val === null || val === undefined || val === "") return "—";
@@ -106,10 +121,13 @@ export default function SpasialDashboardPage({ user, showToast }) {
   const [indikatorConfig, setIndikatorConfig] = useState([]);
   const [selectedKatalogKey, setSelectedKatalogKey] = useState("");
   const [activeKategoriTitik, setActiveKategoriTitik] = useState(() => new Set(ALL_KATEGORI_KEYS));
+  const [showPokirLayer, setShowPokirLayer] = useState(false);
 
   // Hasil overlay
   const [overlayWilayah, setOverlayWilayah] = useState([]);
   const [overlayTitik, setOverlayTitik] = useState([]);
+  const [pokirTitik, setPokirTitik] = useState([]);
+  const [pokirRingkasan, setPokirRingkasan] = useState({});
   const [overlayLoading, setOverlayLoading] = useState(false);
   const [selectedKode, setSelectedKode] = useState(null);
 
@@ -238,6 +256,7 @@ export default function SpasialDashboardPage({ user, showToast }) {
         tahun,
         level_wilayah: levelWilayah,
         sertakan_draft: isBapperida && sertakanDraft,
+        sertakan_pokir: showPokirLayer,
         indikator_config: indikatorConfig.map((it) => ({
           ...it,
           id: it.id,
@@ -245,6 +264,7 @@ export default function SpasialDashboardPage({ user, showToast }) {
           sumber: it.sumber || "dataset",
           dataset_id: it.dataset_id,
           field_key: it.field_key,
+          metrik_pokir: it.metrik_pokir,
           agregasi: it.agregasi || "avg",
           arah: it.arah || "tinggi_prioritas",
           bobot: Number(it.bobot) || 0,
@@ -260,6 +280,12 @@ export default function SpasialDashboardPage({ user, showToast }) {
       const wilayahRows = Array.isArray(res?.wilayah) ? res.wilayah : [];
       setOverlayWilayah(wilayahRows);
       setOverlayTitik(Array.isArray(res?.titik) ? res.titik : []);
+      setPokirTitik(showPokirLayer && Array.isArray(res?.pokir_titik) ? res.pokir_titik : []);
+      setPokirRingkasan(
+        showPokirLayer && res?.pokir_ringkasan && typeof res.pokir_ringkasan === "object"
+          ? res.pokir_ringkasan
+          : {}
+      );
       setSelectedKode((prev) => {
         if (prev && wilayahRows.some((w) => w.wilayah_kode === prev)) return prev;
         return wilayahRows[0]?.wilayah_kode || null;
@@ -269,7 +295,7 @@ export default function SpasialDashboardPage({ user, showToast }) {
     } finally {
       setOverlayLoading(false);
     }
-  }, [tahun, levelWilayah, isBapperida, sertakanDraft, indikatorConfig, activeKategoriArray, showToast]);
+  }, [tahun, levelWilayah, isBapperida, sertakanDraft, showPokirLayer, indikatorConfig, activeKategoriArray, showToast]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -338,6 +364,42 @@ export default function SpasialDashboardPage({ user, showToast }) {
       (t) => String(t.wilayah_kode || "").startsWith(selectedKode)
     );
   }, [overlayTitik, selectedKode]);
+
+  const mergedTitikList = useMemo(
+    () => (showPokirLayer ? [...overlayTitik, ...pokirTitik] : overlayTitik),
+    [overlayTitik, pokirTitik, showPokirLayer]
+  );
+
+  const pokirDiWilayah = useMemo(() => {
+    if (!selectedKode || !showPokirLayer) return null;
+    return pokirRingkasan[selectedKode] || null;
+  }, [pokirRingkasan, selectedKode, showPokirLayer]);
+
+  const hasPokirJumlahInd = useMemo(
+    () => indikatorConfig.some((it) => it.sumber === "pokir" && (it.metrik_pokir || "jumlah") === "jumlah"),
+    [indikatorConfig]
+  );
+  const hasPokirPaguInd = useMemo(
+    () => indikatorConfig.some((it) => it.sumber === "pokir" && it.metrik_pokir === "pagu"),
+    [indikatorConfig]
+  );
+
+  const handleAddPokirIndikator = (metrik) => {
+    const id = metrik === "pagu" ? "pokir_pagu" : "pokir_jumlah";
+    if (indikatorConfig.some((it) => it.id === id)) return;
+    const newItem = {
+      id,
+      label: metrik === "pagu" ? "Usulan POKIR (Total Pagu)" : "Usulan POKIR (Jumlah)",
+      sumber: "pokir",
+      metrik_pokir: metrik,
+      opd_nama: "POKIR DPRD",
+      satuan: metrik === "pagu" ? "Rp" : "usulan",
+      agregasi: metrik === "pagu" ? "sum_pagu" : "count",
+      arah: "tinggi_prioritas",
+      bobot: indikatorConfig.length === 0 ? 100 : 25,
+    };
+    setIndikatorConfig((prev) => [...prev, newItem]);
+  };
 
   // Status kunci skenario & hak edit catatan Desk Renja
   const isFinalLocked = activeSkenario?.status === "final";
@@ -957,6 +1019,47 @@ export default function SpasialDashboardPage({ user, showToast }) {
                         />
                       </div>
 
+                      <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                        <button
+                          type="button"
+                          disabled={hasPokirJumlahInd || isFinalLocked}
+                          onClick={() => handleAddPokirIndikator("jumlah")}
+                          style={{
+                            flex: 1,
+                            padding: "5px 8px",
+                            borderRadius: 7,
+                            border: `1px dashed ${POKIR_TITIK_META.color}`,
+                            background: "transparent",
+                            color: POKIR_TITIK_META.color,
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: hasPokirJumlahInd || isFinalLocked ? "not-allowed" : "pointer",
+                            opacity: hasPokirJumlahInd || isFinalLocked ? 0.45 : 1,
+                          }}
+                        >
+                          + POKIR (Jumlah)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={hasPokirPaguInd || isFinalLocked}
+                          onClick={() => handleAddPokirIndikator("pagu")}
+                          style={{
+                            flex: 1,
+                            padding: "5px 8px",
+                            borderRadius: 7,
+                            border: `1px dashed ${POKIR_TITIK_META.color}`,
+                            background: "transparent",
+                            color: POKIR_TITIK_META.color,
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: hasPokirPaguInd || isFinalLocked ? "not-allowed" : "pointer",
+                            opacity: hasPokirPaguInd || isFinalLocked ? 0.45 : 1,
+                          }}
+                        >
+                          + POKIR (Pagu)
+                        </button>
+                      </div>
+
                       {indikatorConfig.length === 0 ? (
                         <div
                           style={{
@@ -1019,17 +1122,38 @@ export default function SpasialDashboardPage({ user, showToast }) {
                                 </div>
 
                                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                                  <select
-                                    value={ind.agregasi || "avg"}
-                                    disabled={isFinalLocked}
-                                    onChange={(e) => updateIndikator(ind.id, { agregasi: e.target.value })}
-                                    style={{ ...inputStyle, padding: "4px 6px", fontSize: 11.5 }}
-                                    aria-label="Metode agregasi"
-                                  >
-                                    <option value="avg">Rata-rata</option>
-                                    <option value="sum">Jumlah</option>
-                                    <option value="latest">Terbaru</option>
-                                  </select>
+                                  {ind.sumber === "pokir" ? (
+                                    <select
+                                      value={ind.metrik_pokir || "jumlah"}
+                                      disabled={isFinalLocked}
+                                      onChange={(e) => {
+                                        const m = e.target.value;
+                                        updateIndikator(ind.id, {
+                                          metrik_pokir: m,
+                                          agregasi: m === "pagu" ? "sum_pagu" : "count",
+                                          label: m === "pagu" ? "Usulan POKIR (Total Pagu)" : "Usulan POKIR (Jumlah)",
+                                          satuan: m === "pagu" ? "Rp" : "usulan",
+                                        });
+                                      }}
+                                      style={{ ...inputStyle, padding: "4px 6px", fontSize: 11.5 }}
+                                      aria-label="Metrik POKIR"
+                                    >
+                                      <option value="jumlah">Jumlah Usulan</option>
+                                      <option value="pagu">Total Pagu</option>
+                                    </select>
+                                  ) : (
+                                    <select
+                                      value={ind.agregasi || "avg"}
+                                      disabled={isFinalLocked}
+                                      onChange={(e) => updateIndikator(ind.id, { agregasi: e.target.value })}
+                                      style={{ ...inputStyle, padding: "4px 6px", fontSize: 11.5 }}
+                                      aria-label="Metode agregasi"
+                                    >
+                                      <option value="avg">Rata-rata</option>
+                                      <option value="sum">Jumlah</option>
+                                      <option value="latest">Terbaru</option>
+                                    </select>
+                                  )}
                                   <select
                                     value={ind.arah || "tinggi_prioritas"}
                                     disabled={isFinalLocked}
@@ -1133,6 +1257,49 @@ export default function SpasialDashboardPage({ user, showToast }) {
                         </label>
                       );
                     })}
+
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "6px 7px",
+                        marginTop: 2,
+                        borderRadius: 7,
+                        cursor: "pointer",
+                        background: showPokirLayer ? T.bg : "transparent",
+                        border: `1px solid ${showPokirLayer ? POKIR_TITIK_META.color : T.border}`,
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 600, color: T.text }}>
+                        <input
+                          type="checkbox"
+                          checked={showPokirLayer}
+                          onChange={(e) => setShowPokirLayer(e.target.checked)}
+                        />
+                        <span
+                          style={{
+                            width: 9,
+                            height: 9,
+                            borderRadius: "50%",
+                            background: POKIR_TITIK_META.color,
+                            flexShrink: 0,
+                          }}
+                        />
+                        {POKIR_TITIK_META.label}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          color: showPokirLayer ? POKIR_TITIK_META.color : T.textMuted,
+                          fontVariantNumeric: "tabular-nums",
+                          fontWeight: 700,
+                        }}
+                      >
+                        {showPokirLayer ? pokirTitik.length : "—"}
+                      </span>
+                    </label>
                   </div>
 
                   {canWriteTitik && (
@@ -1189,7 +1356,7 @@ export default function SpasialDashboardPage({ user, showToast }) {
                 basemap={basemap}
                 onBasemapChange={setBasemap}
                 wilayahData={wilayahEnriched}
-                titikList={overlayTitik}
+                titikList={mergedTitikList}
                 selectedKode={selectedKode}
                 onSelectWilayah={(w) => setSelectedKode(typeof w === "string" ? w : w?.kode || null)}
                 onSelectTitik={(t) => {
@@ -1596,6 +1763,124 @@ export default function SpasialDashboardPage({ user, showToast }) {
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Usulan POKIR di Kecamatan Ini */}
+                <div style={{ borderTop: `1px solid ${T.border}`, paddingTop: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase", letterSpacing: 0.4 }}>
+                      Usulan POKIR di Kecamatan Ini
+                    </span>
+                    {showPokirLayer && pokirDiWilayah && (() => {
+                      const kMeta = KESELARASAN_META[pokirDiWilayah.keselarasan_lokus] || KESELARASAN_META.belum_selaras;
+                      return (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            padding: "2px 7px",
+                            borderRadius: 99,
+                            background: isDark ? kMeta.darkBg : kMeta.bg,
+                            color: isDark ? kMeta.darkColor : kMeta.color,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {kMeta.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+
+                  {!showPokirLayer ? (
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "7px 9px", borderRadius: 7, background: T.bg, border: `1px dashed ${T.border}` }}>
+                      <span style={{ fontSize: 11.5, color: T.textMuted }}>
+                        Layer POKIR belum aktif.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowPokirLayer(true)}
+                        style={{
+                          padding: "3px 8px",
+                          borderRadius: 6,
+                          border: `1px solid ${POKIR_TITIK_META.color}`,
+                          background: "transparent",
+                          color: POKIR_TITIK_META.color,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Tampilkan
+                      </button>
+                    </div>
+                  ) : !pokirDiWilayah || pokirDiWilayah.jumlah === 0 ? (
+                    <div style={{ fontSize: 12, color: T.textMuted }}>
+                      Belum ada usulan POKIR pada kecamatan ini untuk Tahun {tahun}.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "auto 1fr",
+                          gap: 8,
+                          padding: "6px 9px",
+                          borderRadius: 7,
+                          background: T.bg,
+                          border: `1px solid ${T.border}`,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 10.5, color: T.textMuted }}>Jumlah</div>
+                          <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>
+                            {pokirDiWilayah.jumlah} usulan
+                          </div>
+                        </div>
+                        <div style={{ textAlign: "right" }}>
+                          <div style={{ fontSize: 10.5, color: T.textMuted }}>Total Pagu Indikatif</div>
+                          <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>
+                            {fmtRupiah(pokirDiWilayah.total_pagu)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {Array.isArray(pokirDiWilayah.usulan) && pokirDiWilayah.usulan.length > 0 && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 140, overflowY: "auto" }}>
+                          {pokirDiWilayah.usulan.map((p) => (
+                            <div
+                              key={p.id}
+                              style={{
+                                padding: "6px 8px",
+                                borderRadius: 7,
+                                background: T.bg,
+                                border: `1px solid ${T.border}`,
+                                fontSize: 12,
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "baseline" }}>
+                                <span style={{ fontWeight: 600, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {p.judul_usulan}
+                                </span>
+                                <span style={{ fontSize: 10.5, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: POKIR_TITIK_META.color, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                                  {p.kode_pokir}
+                                </span>
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 6, fontSize: 11, color: T.textMuted, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {p.opd_nama || p.nama_pengusul || "—"}
+                                </span>
+                                <span style={{ fontWeight: 600, color: T.textSecondary, whiteSpace: "nowrap" }}>
+                                  {fmtRupiah(p.pagu_indikatif)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

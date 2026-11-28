@@ -443,3 +443,184 @@ test('POST dan PUT /api/spasial/skenario dengan is_aktif=true menonaktifkan is_a
   assert.deepEqual(txLog[1].params, [2027, 11]);
   assert.equal(txLog[txLog.length - 1].sql, 'COMMIT');
 });
+
+test('POST /api/spasial/analisis-overlay mendukung sumber pokir (jumlah & pagu), sertakan_pokir, keselarasan lokus, dan isolasi OPD', async () => {
+  const { app, cari } = buatFakeApp();
+  const capturedQueries = [];
+
+  const pokirMockRows = [
+    {
+      id: 101,
+      kode_pokir: 'PKR-2027-001',
+      tahun_rkpd: 2027,
+      judul_usulan: 'Peningkatan Jalan Lamboya',
+      uraian: 'Pengaspalan 2 km',
+      nama_pengusul: 'Budi Santoso',
+      fraksi: 'Fraksi A',
+      dapil: 'Dapil 1',
+      opd_tujuan_id: 15,
+      opd_nama: 'Dinas PUPR',
+      wilayah_kode: '53.12.12',
+      nama_desa_kelurahan: 'Watu Karere',
+      alamat_lokasi: 'Ruas Watu Karere',
+      lat: -9.71,
+      lng: 119.36,
+      volume: 2,
+      satuan: 'km',
+      pagu_indikatif: 500000000,
+      status: 'verifikasi_opd',
+    },
+    {
+      id: 102,
+      kode_pokir: 'PKR-2027-002',
+      tahun_rkpd: 2027,
+      judul_usulan: 'Irigasi Lamboya',
+      uraian: 'Saluran sekunder',
+      nama_pengusul: 'Siti Aminah',
+      fraksi: 'Fraksi B',
+      dapil: 'Dapil 1',
+      opd_tujuan_id: 15,
+      opd_nama: 'Dinas PUPR',
+      wilayah_kode: '53.12.12',
+      nama_desa_kelurahan: 'Ringu Rara',
+      alamat_lokasi: null,
+      lat: null,
+      lng: null,
+      volume: 1,
+      satuan: 'paket',
+      pagu_indikatif: 300000000,
+      status: 'usulan_masuk',
+    },
+    {
+      id: 103,
+      kode_pokir: 'PKR-2027-003',
+      tahun_rkpd: 2027,
+      judul_usulan: 'Posyandu Tana Righu',
+      uraian: 'Rehabilitasi gedung',
+      nama_pengusul: 'Yohanes',
+      fraksi: 'Fraksi C',
+      dapil: 'Dapil 2',
+      opd_tujuan_id: 14,
+      opd_nama: 'Dinas Kesehatan',
+      wilayah_kode: '53.12.04',
+      nama_desa_kelurahan: 'Malata',
+      alamat_lokasi: 'Desa Malata',
+      lat: -9.45,
+      lng: 119.42,
+      volume: 1,
+      satuan: 'unit',
+      pagu_indikatif: 100000000,
+      status: 'telaah_bapperida',
+    },
+  ];
+
+  const queryDB = async (sql, params = []) => {
+    capturedQueries.push({ sql, params });
+    if (sql.includes('FROM pokir_usulan')) {
+      const hasOpdFilter = sql.includes('opd_tujuan_id =');
+      if (hasOpdFilter) {
+        const opdId = params[params.length - 1];
+        return pokirMockRows.filter((r) => r.opd_tujuan_id === Number(opdId));
+      }
+      return pokirMockRows;
+    }
+    return [];
+  };
+
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+  const handler = cari('POST', '/api/spasial/analisis-overlay');
+
+  // 1. Bapperida: sumber pokir (jumlah & pagu) + sertakan_pokir: true
+  const resBapperida = buatRes();
+  await handler(
+    {
+      pengguna: { id: 2, nama: 'Reviewer Bapperida', role: 'Reviewer' },
+      body: {
+        tahun: 2027,
+        level_wilayah: 'kecamatan',
+        sertakan_pokir: true,
+        indikator_config: [
+          {
+            id: 'pokir_jumlah',
+            label: 'Jumlah Usulan POKIR',
+            sumber: 'pokir',
+            metrik_pokir: 'jumlah',
+            arah: 'tinggi_prioritas',
+            bobot: 50,
+          },
+          {
+            id: 'pokir_pagu',
+            label: 'Pagu Indikatif POKIR',
+            sumber: 'pokir',
+            metrik_pokir: 'pagu',
+            arah: 'tinggi_prioritas',
+            bobot: 50,
+          },
+        ],
+      },
+    },
+    resBapperida
+  );
+
+  assert.equal(resBapperida.statusCode, 200);
+  const lamboya = resBapperida.body.wilayah.find((w) => w.wilayah_kode === '53.12.12');
+  const tanaRighu = resBapperida.body.wilayah.find((w) => w.wilayah_kode === '53.12.04');
+  assert.equal(lamboya.skor_komposit, 100);
+  assert.equal(lamboya.kategori_prioritas, 'sangat_prioritas');
+  assert.equal(tanaRighu.skor_komposit, 0);
+  assert.equal(tanaRighu.kategori_prioritas, 'rendah');
+
+  // pokir_titik hanya menyertakan baris yang memiliki koordinat lat/lng valid
+  assert.equal(resBapperida.body.pokir_titik.length, 2);
+  const titikLamboya = resBapperida.body.pokir_titik.find((p) => p.kode_pokir === 'PKR-2027-001');
+  const titikTanaRighu = resBapperida.body.pokir_titik.find((p) => p.kode_pokir === 'PKR-2027-003');
+  assert.equal(titikLamboya.kategori, 'pokir_dprd');
+  assert.equal(titikLamboya.keselarasan_lokus, 'selaras_tinggi');
+  assert.equal(titikTanaRighu.keselarasan_lokus, 'belum_selaras');
+
+  // pokir_ringkasan tetap menghitung seluruh POKIR (termasuk yang tanpa koordinat)
+  assert.equal(resBapperida.body.pokir_ringkasan['53.12.12'].jumlah, 2);
+  assert.equal(resBapperida.body.pokir_ringkasan['53.12.12'].total_pagu, 800000000);
+  assert.equal(resBapperida.body.pokir_ringkasan['53.12.12'].keselarasan_lokus, 'selaras_tinggi');
+  assert.equal(resBapperida.body.pokir_ringkasan['53.12.04'].jumlah, 1);
+  assert.equal(resBapperida.body.pokir_ringkasan['53.12.04'].total_pagu, 100000000);
+
+  // 2. Non-Bapperida (Dinas Kesehatan, opd_id=14): hanya menerima POKIR milik OPD-nya
+  capturedQueries.length = 0;
+  const resOpd = buatRes();
+  await handler(
+    {
+      pengguna: {
+        id: 7,
+        nama: 'Operator Dinkes',
+        role: 'Operator Bank Data',
+        opd_id: 14,
+        opd_nama: 'Dinas Kesehatan',
+        opd_scoped: true,
+      },
+      body: {
+        tahun: 2027,
+        sertakan_pokir: true,
+        indikator_config: [
+          {
+            id: 'pokir_jumlah',
+            label: 'Jumlah Usulan POKIR',
+            sumber: 'pokir',
+            metrik_pokir: 'jumlah',
+            arah: 'tinggi_prioritas',
+            bobot: 100,
+          },
+        ],
+      },
+    },
+    resOpd
+  );
+
+  assert.equal(resOpd.statusCode, 200);
+  assert.equal(resOpd.body.pokir_titik.length, 1);
+  assert.equal(resOpd.body.pokir_titik[0].kode_pokir, 'PKR-2027-003');
+  assert.ok(
+    capturedQueries.some((q) => q.sql.includes('FROM pokir_usulan') && q.sql.includes('opd_tujuan_id =')),
+    'Non-Bapperida wajib difilter berdasarkan opd_tujuan_id'
+  );
+});

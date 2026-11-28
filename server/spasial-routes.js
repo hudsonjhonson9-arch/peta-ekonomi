@@ -16,6 +16,7 @@ import {
   hitungSkorKomposit,
   validasiTitikPayload,
 } from './spasial-scoring.js';
+import { hitungKeselarasanPokir } from './pokir-logic.js';
 
 // Daftarkan aturan kebijakan akses untuk seluruh 15 endpoint Fase 1
 tambahAturan([
@@ -284,6 +285,46 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
             }
           }
           indikatorValues[ind.id] = map;
+        } else if (sumber === 'pokir') {
+          const pCond = [];
+          const pParams = [];
+          const tahunPokir = parseTahun(ind.tahun_rkpd) ?? tahunInd;
+          if (tahunPokir) {
+            pParams.push(tahunPokir);
+            pCond.push(`tahun_rkpd = $${pParams.length}`);
+          }
+          if (ind.status_pokir) {
+            pParams.push(String(ind.status_pokir));
+            pCond.push(`status = $${pParams.length}`);
+          }
+          if (!bapperida) {
+            if (user?.opd_id) {
+              pParams.push(Number(user.opd_id));
+              pCond.push(`opd_tujuan_id = $${pParams.length}`);
+            } else {
+              pCond.push('1 = 0');
+            }
+          }
+          const pWhere = pCond.length ? `WHERE ${pCond.join(' AND ')}` : '';
+          const pRows = await queryDB(
+            `SELECT wilayah_kode, pagu_indikatif FROM pokir_usulan ${pWhere}`,
+            pParams
+          );
+          const metrikPokir = String(
+            ind.metrik_pokir || (ind.agregasi === 'sum_pagu' ? 'pagu' : 'jumlah')
+          ).toLowerCase();
+          const map = {};
+          for (const pr of pRows || []) {
+            const kode = normalisasiKodeWilayah(pr.wilayah_kode, '', levelWilayah);
+            if (!kode) continue;
+            if (metrikPokir === 'pagu') {
+              const val = Number(pr.pagu_indikatif);
+              if (Number.isFinite(val)) map[kode] = (map[kode] || 0) + val;
+            } else {
+              map[kode] = (map[kode] || 0) + 1;
+            }
+          }
+          indikatorValues[ind.id] = map;
         }
       }
 
@@ -334,6 +375,113 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
         ftParams
       );
 
+      let pokirTitik = [];
+      let pokirRingkasan = {};
+      if (body.sertakan_pokir === true) {
+        const pkCond = [];
+        const pkParams = [];
+        const tahunPokir = parseTahun(body.tahun_rkpd) ?? tahunDefault;
+        if (tahunPokir) {
+          pkParams.push(tahunPokir);
+          pkCond.push(`p.tahun_rkpd = $${pkParams.length}`);
+        }
+        if (!bapperida) {
+          if (user?.opd_id) {
+            pkParams.push(Number(user.opd_id));
+            pkCond.push(`p.opd_tujuan_id = $${pkParams.length}`);
+          } else {
+            pkCond.push('1 = 0');
+          }
+        }
+        const pokirRows = await queryDB(
+          `SELECT p.id, p.kode_pokir, p.tahun_rkpd, p.judul_usulan, p.uraian,
+                  p.nama_pengusul, p.fraksi, p.dapil, p.opd_tujuan_id,
+                  o.nama AS opd_nama, p.wilayah_kode, p.nama_desa_kelurahan,
+                  p.alamat_lokasi, p.lat, p.lng, p.volume, p.satuan,
+                  p.pagu_indikatif, p.status
+             FROM pokir_usulan p
+             LEFT JOIN bank_data_opd o ON o.id = p.opd_tujuan_id
+            ${pkCond.length ? `WHERE ${pkCond.join(' AND ')}` : ''}
+            ORDER BY p.tahun_rkpd DESC, p.id DESC`,
+          pkParams
+        );
+
+        const wilayahKategoriMap = new Map(
+          wilayah.map((w) => [w.wilayah_kode, w.kategori_prioritas])
+        );
+
+        for (const row of pokirRows || []) {
+          const kecKode =
+            normalisasiKodeWilayah(row.wilayah_kode, '', levelWilayah) ||
+            String(row.wilayah_kode || '').trim();
+          const kategoriPrioritas = wilayahKategoriMap.get(kecKode) || null;
+          const keselarasan = hitungKeselarasanPokir(kategoriPrioritas);
+          const pagu = Number(row.pagu_indikatif);
+          const paguNum = Number.isFinite(pagu) ? pagu : 0;
+
+          if (kecKode) {
+            if (!pokirRingkasan[kecKode]) {
+              pokirRingkasan[kecKode] = {
+                wilayah_kode: kecKode,
+                jumlah: 0,
+                total_pagu: 0,
+                keselarasan_lokus: keselarasan,
+                usulan: [],
+              };
+            }
+            pokirRingkasan[kecKode].jumlah += 1;
+            pokirRingkasan[kecKode].total_pagu += paguNum;
+            pokirRingkasan[kecKode].usulan.push({
+              id: row.id,
+              kode_pokir: row.kode_pokir,
+              judul_usulan: row.judul_usulan,
+              nama_pengusul: row.nama_pengusul,
+              fraksi: row.fraksi,
+              opd_nama: row.opd_nama || null,
+              pagu_indikatif: paguNum,
+              status: row.status,
+              keselarasan_lokus: keselarasan,
+            });
+          }
+
+          const hasCoords =
+            row.lat !== null &&
+            row.lat !== undefined &&
+            row.lat !== '' &&
+            row.lng !== null &&
+            row.lng !== undefined &&
+            row.lng !== '';
+          const lat = hasCoords ? Number(row.lat) : NaN;
+          const lng = hasCoords ? Number(row.lng) : NaN;
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            pokirTitik.push({
+              id: `pokir-${row.id}`,
+              pokir_id: row.id,
+              kategori: 'pokir_dprd',
+              kode_pokir: row.kode_pokir,
+              nama: row.judul_usulan,
+              judul_usulan: row.judul_usulan,
+              nama_pengusul: row.nama_pengusul,
+              fraksi: row.fraksi,
+              dapil: row.dapil,
+              opd_tujuan_id: row.opd_tujuan_id,
+              opd_nama: row.opd_nama || null,
+              wilayah_kode: kecKode || row.wilayah_kode,
+              nama_desa_kelurahan: row.nama_desa_kelurahan,
+              alamat: row.alamat_lokasi || row.nama_desa_kelurahan || '',
+              lat,
+              lng,
+              pagu_indikatif: paguNum,
+              volume: row.volume,
+              satuan: row.satuan,
+              status: row.status,
+              tahun_rkpd: row.tahun_rkpd,
+              keselarasan_lokus: keselarasan,
+            });
+          }
+        }
+      }
+
       const ringkasan = {
         total_wilayah: wilayah.length,
         sangat_prioritas: wilayah.filter((w) => w.kategori_prioritas === 'sangat_prioritas').length,
@@ -341,9 +489,15 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
         sedang: wilayah.filter((w) => w.kategori_prioritas === 'sedang').length,
         rendah: wilayah.filter((w) => w.kategori_prioritas === 'rendah').length,
         total_titik: (titik || []).length,
+        ...(body.sertakan_pokir === true ? { total_pokir_titik: pokirTitik.length } : {}),
       };
 
-      return res.json({ wilayah, titik: titik || [], ringkasan });
+      const responseBody = { wilayah, titik: titik || [], ringkasan };
+      if (body.sertakan_pokir === true) {
+        responseBody.pokir_titik = pokirTitik;
+        responseBody.pokir_ringkasan = pokirRingkasan;
+      }
+      return res.json(responseBody);
     } catch (err) {
       console.error('[Spasial] analisis-overlay error:', err.message);
       return res.status(500).json({ error: 'Gagal menghitung analisis overlay spasial' });
