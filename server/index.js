@@ -39,6 +39,7 @@ import { daftarkanRutePengaturanSitus } from './pengaturan-situs-routes.js';
 import { daftarkanRuteAgenda } from './agenda-routes.js';
 import { daftarkanRutePerencanaan } from './perencanaan-routes.js';
 import { daftarkanRuteSpasial } from './spasial-routes.js';
+import { daftarkanRutePokir } from './pokir-routes.js';
 
 dotenv.config();
 
@@ -5134,6 +5135,7 @@ daftarkanRuteSdpdn(app, pool, queryDB);
 daftarkanRuteAgenda(app, pool, queryDB);
 daftarkanRutePerencanaan(app, pool, queryDB);
 daftarkanRuteSpasial(app, pool, queryDB);
+daftarkanRutePokir(app, pool, queryDB);
 inisialisasiScheduler(app, pool, queryDB);
 if (isProd) {
   app.get(['/umadata', '/umadata/{*path}', '/arsip', '/arsip/{*path}', '/{*path}'], (_, res) => {
