@@ -624,3 +624,159 @@ test('POST /api/spasial/analisis-overlay mendukung sumber pokir (jumlah & pagu),
     'Non-Bapperida wajib difilter berdasarkan opd_tujuan_id'
   );
 });
+
+test('POST /api/spasial/analisis-overlay level_wilayah desa mengembalikan 74 desa beserta kecamatan dan memakai ekstrakSatuanField untuk agregasi default', async () => {
+  const { app, cari } = buatFakeApp();
+  const queryDB = async (sql) => {
+    if (sql.includes('FROM bank_dataset WHERE id = $1')) {
+      return [{ id: 20, opd_id: 14, satuan: '%', klasifikasi: 'terbuka', status: 'disetujui' }];
+    }
+    if (sql.includes('FROM bank_dataset_field')) {
+      return [{ label: 'Jumlah Penduduk Miskin (Jiwa)' }];
+    }
+    if (sql.includes('FROM bank_dataset_row')) {
+      return [
+        { wilayah_kode: '53.12.15.1001', tahun: 2026, periode: 'TW1', data: { jml_miskin: 100 } },
+        { wilayah_kode: '53.12.15.1001', tahun: 2026, periode: 'TW2', data: { jml_miskin: 150 } },
+        { wilayah_kode: '53.12.04.2001', tahun: 2026, periode: 'TW1', data: { jml_miskin: 50 } },
+      ];
+    }
+    return [];
+  };
+
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+  const handler = cari('POST', '/api/spasial/analisis-overlay');
+  const res = buatRes();
+
+  await handler(
+    {
+      pengguna: { id: 2, nama: 'Reviewer Bapperida', role: 'Reviewer' },
+      body: {
+        tahun: 2026,
+        level_wilayah: 'desa',
+        indikator_config: [
+          {
+            id: 'kemiskinan_jiwa',
+            label: 'Jumlah Penduduk Miskin (Jiwa)',
+            sumber: 'dataset',
+            dataset_id: 20,
+            field_key: 'jml_miskin',
+            arah: 'tinggi_prioritas',
+            bobot: 100,
+          },
+        ],
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.wilayah.length, 74);
+  assert.equal(res.body.ringkasan.total_wilayah, 74);
+
+  const wailiang = res.body.wilayah.find((w) => w.wilayah_kode === '53.12.15.1001');
+  assert.ok(wailiang);
+  assert.equal(wailiang.nama_wilayah, 'Wailiang');
+  assert.equal(wailiang.kecamatan_kode, '53.12.15');
+  assert.equal(wailiang.kecamatan_nama, 'Kota Waikabubak');
+  // Karena field label "(Jiwa)" -> satuanEfektif "Jiwa" -> agregasi default "sum" (100 + 150 = 250, bukan avg 125)
+  assert.equal(wailiang.rincian[0].nilai_mentah, 250);
+  assert.equal(wailiang.skor_komposit, 100);
+});
+
+test('GET /api/publik/spasial/katalog dan /api/publik/spasial/overlay mengekstrak satuan field dan mendukung level_wilayah desa (74 baris)', async () => {
+  const { app, cari } = buatFakeApp();
+  const queryDB = async (sql) => {
+    if (sql.includes('d.id AS dataset_id') && sql.includes('FROM bank_dataset d')) {
+      return [
+        {
+          dataset_id: 30,
+          nama_dataset: 'Data Kemiskinan',
+          opd_id: 14,
+          opd_nama: 'Dinas Sosial',
+          satuan: '%',
+          frekuensi: 'Tahunan',
+          field_key: 'jml_miskin',
+          field_label: 'Jumlah Penduduk Miskin (Jiwa)',
+          tipe_data: 'angka',
+          urutan: 1,
+        },
+        {
+          dataset_id: 30,
+          nama_dataset: 'Data Kemiskinan',
+          opd_id: 14,
+          opd_nama: 'Dinas Sosial',
+          satuan: '%',
+          frekuensi: 'Tahunan',
+          field_key: 'persen_miskin',
+          field_label: 'Persentase Penduduk Miskin (%)',
+          tipe_data: 'desimal',
+          urutan: 2,
+        },
+      ];
+    }
+    if (sql.includes('FROM bank_dataset d') && sql.includes('WHERE d.id = $1')) {
+      return [
+        {
+          id: 30,
+          nama: 'Data Kemiskinan',
+          satuan: '%',
+          klasifikasi: 'terbuka',
+          status: 'disetujui',
+          opd_nama: 'Dinas Sosial',
+        },
+      ];
+    }
+    if (sql.includes('FROM bank_dataset_field')) {
+      return [{ nama_field: 'jml_miskin', label: 'Jumlah Penduduk Miskin (Jiwa)' }];
+    }
+    if (sql.includes('FROM bank_dataset_row')) {
+      return [
+        { wilayah_kode: '53.12.15.1001', tahun: 2026, periode: 'TW1', data: { jml_miskin: 40 } },
+        { wilayah_kode: '53.12.15.1001', tahun: 2026, periode: 'TW2', data: { jml_miskin: 60 } },
+      ];
+    }
+    return [];
+  };
+
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  // 1. Katalog publik
+  const katalogHandler = cari('GET', '/api/publik/spasial/katalog');
+  const resKatalog = buatRes();
+  await katalogHandler({ query: {} }, resKatalog);
+  assert.equal(resKatalog.statusCode, 200);
+  const indJiwa = resKatalog.body.indikator.find((i) => i.field_key === 'jml_miskin');
+  const indPersen = resKatalog.body.indikator.find((i) => i.field_key === 'persen_miskin');
+  assert.equal(indJiwa.satuan, 'Jiwa');
+  assert.equal(indJiwa.default_agregasi, 'sum');
+  assert.equal(indPersen.satuan, '%');
+  assert.equal(indPersen.default_agregasi, 'avg');
+
+  // 2. Overlay publik mode desa
+  const overlayHandler = cari('GET', '/api/publik/spasial/overlay');
+  const resOverlay = buatRes();
+  await overlayHandler(
+    {
+      query: {
+        dataset_id: '30',
+        field_key: 'jml_miskin',
+        tahun: '2026',
+        level_wilayah: 'desa',
+      },
+    },
+    resOverlay
+  );
+  assert.equal(resOverlay.statusCode, 200);
+  assert.equal(resOverlay.body.dataset.satuan, 'Jiwa');
+  assert.equal(resOverlay.body.dataset.field_label, 'Jumlah Penduduk Miskin (Jiwa)');
+  assert.equal(resOverlay.body.wilayah.length, 74);
+  const wailiang = resOverlay.body.wilayah.find((w) => w.wilayah_kode === '53.12.15.1001');
+  assert.deepEqual(wailiang, {
+    wilayah_kode: '53.12.15.1001',
+    nama_wilayah: 'Wailiang',
+    kecamatan_kode: '53.12.15',
+    kecamatan_nama: 'Kota Waikabubak',
+    nilai: 100,
+  });
+});

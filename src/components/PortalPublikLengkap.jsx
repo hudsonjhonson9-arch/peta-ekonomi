@@ -57,12 +57,21 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
   const [selectedTahun, setSelectedTahun] = useState("");
   const [selectedIndikatorKey, setSelectedIndikatorKey] = useState("");
   const [selectedKategori, setSelectedKategori] = useState(() => [...KATEGORI_TITIK_KEYS]);
+  const [levelWilayah, setLevelWilayah] = useState("kecamatan");
+  const [searchWilayah, setSearchWilayah] = useState("");
 
   const [overlay, setOverlay] = useState({ dataset: null, wilayah: [], titik: [] });
   const [loadingOverlay, setLoadingOverlay] = useState(false);
   const [errorPeta, setErrorPeta] = useState("");
   const [selectedKode, setSelectedKode] = useState(null);
   const initializedRef = useRef(false);
+
+  const handleLevelChange = (nextLevel) => {
+    if (nextLevel === levelWilayah) return;
+    setLevelWilayah(nextLevel);
+    setSelectedKode(null);
+    setSearchWilayah("");
+  };
 
   // Muat katalog indikator terbuka & ringkasan titik terbuka (diperbarui saat tahun berubah)
   useEffect(() => {
@@ -121,6 +130,7 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
     let cancelled = false;
     setLoadingOverlay(true);
     const params = new URLSearchParams();
+    params.set("level_wilayah", levelWilayah);
     if (selectedTahun) params.set("tahun", selectedTahun);
     if (activeIndikator) {
       params.set("dataset_id", String(activeIndikator.dataset_id));
@@ -160,7 +170,7 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
     return () => {
       cancelled = true;
     };
-  }, [selectedTahun, activeIndikator, selectedKategori]);
+  }, [selectedTahun, activeIndikator, selectedKategori, levelWilayah]);
 
   const ringkasanTitikMap = useMemo(() => {
     const map = {};
@@ -181,21 +191,22 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
       }));
   }, [overlay.titik, selectedKategori]);
 
-  const titikCountByKecamatan = useMemo(() => {
+  const titikCountByWilayah = useMemo(() => {
     const counts = {};
     activeTitikList.forEach((t) => {
-      const kec = String(t.wilayah_kode || "").trim().slice(0, 8);
-      if (kec) counts[kec] = (counts[kec] || 0) + 1;
+      const raw = String(t.wilayah_kode || "").trim();
+      const key = levelWilayah === "desa" ? raw : raw.slice(0, 8);
+      if (key) counts[key] = (counts[key] || 0) + 1;
     });
     return counts;
-  }, [activeTitikList]);
+  }, [activeTitikList, levelWilayah]);
 
   const wilayahData = useMemo(() => {
     return (overlay.wilayah || []).map((w) => ({
       ...w,
-      jumlah_titik: titikCountByKecamatan[w.wilayah_kode] || 0,
+      jumlah_titik: titikCountByWilayah[w.wilayah_kode] || 0,
     }));
-  }, [overlay.wilayah, titikCountByKecamatan]);
+  }, [overlay.wilayah, titikCountByWilayah]);
 
   const sortedWilayah = useMemo(() => {
     return [...wilayahData].sort((a, b) => {
@@ -208,6 +219,18 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
     });
   }, [wilayahData]);
 
+  const filteredWilayah = useMemo(() => {
+    if (levelWilayah !== "desa") return sortedWilayah;
+    const q = searchWilayah.trim().toLowerCase();
+    if (!q) return sortedWilayah;
+    return sortedWilayah.filter(
+      (w) =>
+        String(w.nama_wilayah || "").toLowerCase().includes(q) ||
+        String(w.kecamatan_nama || "").toLowerCase().includes(q) ||
+        String(w.wilayah_kode || "").toLowerCase().includes(q)
+    );
+  }, [sortedWilayah, levelWilayah, searchWilayah]);
+
   const selectedWilayah = useMemo(() => {
     if (!selectedKode) return null;
     return wilayahData.find((w) => w.wilayah_kode === selectedKode) || null;
@@ -215,10 +238,11 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
 
   const selectedWilayahTitik = useMemo(() => {
     if (!selectedKode) return [];
-    return activeTitikList.filter(
-      (t) => String(t.wilayah_kode || "").trim().slice(0, 8) === selectedKode
-    );
-  }, [activeTitikList, selectedKode]);
+    return activeTitikList.filter((t) => {
+      const tk = String(t.wilayah_kode || "").trim();
+      return levelWilayah === "desa" ? tk === selectedKode : tk.slice(0, 8) === selectedKode;
+    });
+  }, [activeTitikList, selectedKode, levelWilayah]);
 
   const tahunOptions = useMemo(() => {
     return [
@@ -267,7 +291,7 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
         Peta Tematik Daerah Kabupaten Sumba Barat
       </h1>
       <p style={{ fontSize: 13.5, color: T.textMuted, margin: "0 0 20px" }}>
-        Visualisasi interaktif indikator terbuka per kecamatan dan sebaran titik lokasi publik (baca-saja)
+        Visualisasi interaktif indikator terbuka per kecamatan maupun desa/kelurahan dan sebaran titik lokasi publik (baca-saja)
       </p>
 
       {/* Panel Kontrol Filter */}
@@ -287,7 +311,7 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: isMobile ? "1fr" : "180px minmax(0, 1fr)",
+            gridTemplateColumns: isMobile ? "1fr" : "165px auto minmax(0, 1fr)",
             gap: 12,
             alignItems: "end",
           }}
@@ -304,6 +328,59 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
               placeholder="Pilih Tahun"
               disabled={loadingKatalog && katalog.tahun_tersedia.length === 0}
             />
+          </div>
+          <div>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: T.textMuted, marginBottom: 6 }}>
+              Level Wilayah
+            </div>
+            <div
+              role="group"
+              aria-label="Level Wilayah Peta Publik"
+              style={{
+                display: "inline-flex",
+                width: isMobile ? "100%" : "auto",
+                border: `1px solid ${T.border}`,
+                borderRadius: 9,
+                overflow: "hidden",
+                background: subtleBg,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => handleLevelChange("kecamatan")}
+                style={{
+                  flex: isMobile ? 1 : "0 0 auto",
+                  padding: "8px 12px",
+                  border: "none",
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: levelWilayah === "kecamatan" ? T.primary : "transparent",
+                  color: levelWilayah === "kecamatan" ? "#FFFFFF" : T.textMuted,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Kecamatan
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLevelChange("desa")}
+                style={{
+                  flex: isMobile ? 1 : "0 0 auto",
+                  padding: "8px 12px",
+                  border: "none",
+                  borderLeft: `1px solid ${T.border}`,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: levelWilayah === "desa" ? T.primary : "transparent",
+                  color: levelWilayah === "desa" ? "#FFFFFF" : T.textMuted,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Desa/Kelurahan
+              </button>
+            </div>
           </div>
           <div>
             <div style={{ fontSize: 11.5, fontWeight: 700, color: T.textMuted, marginBottom: 6 }}>
@@ -430,7 +507,7 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
           <PetaInteraktifSumbaBarat
             readOnly
             mode="indikator"
-            levelWilayah="kecamatan"
+            levelWilayah={levelWilayah}
             wilayahData={wilayahData}
             titikList={activeTitikList}
             selectedKode={selectedKode}
@@ -442,7 +519,7 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
           />
         </div>
 
-        {/* Panel Ringkas Nilai per Kecamatan */}
+        {/* Panel Ringkas Nilai per Wilayah */}
         <div
           style={{
             background: surfaceBg,
@@ -457,16 +534,63 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
         >
           <div>
             <div style={{ fontSize: 14, fontWeight: 800, color: T.text, lineHeight: 1.35 }}>
-              {overlay.dataset?.nama || activeIndikator?.nama_dataset || "Ringkasan per Kecamatan"}
+              {overlay.dataset?.nama ||
+                activeIndikator?.nama_dataset ||
+                (levelWilayah === "desa" ? "Ringkasan per Desa/Kelurahan" : "Ringkasan per Kecamatan")}
             </div>
             <div style={{ fontSize: 12, color: T.textMuted, marginTop: 3 }}>
               {activeIndikator
                 ? `${activeIndikator.field_label} · ${overlay.dataset?.opd_nama || activeIndikator.opd_nama}${selectedTahun ? ` · ${selectedTahun}` : ""}`
                 : selectedTahun
-                ? `Batas administrasi kecamatan · Tahun ${selectedTahun}`
-                : "Klik poligon peta atau baris kecamatan untuk melihat detail"}
+                ? `Batas administrasi ${levelWilayah === "desa" ? "desa/kelurahan" : "kecamatan"} · Tahun ${selectedTahun}`
+                : `Klik poligon peta atau baris ${levelWilayah === "desa" ? "desa/kelurahan" : "kecamatan"} untuk melihat detail`}
             </div>
           </div>
+
+          {levelWilayah === "desa" && !loadingOverlay && (
+            <div style={{ position: "relative" }}>
+              <input
+                type="text"
+                value={searchWilayah}
+                onChange={(e) => setSearchWilayah(e.target.value)}
+                placeholder="Cari desa/kelurahan..."
+                aria-label="Cari desa atau kelurahan"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: searchWilayah ? "7px 28px 7px 11px" : "7px 11px",
+                  borderRadius: 9,
+                  border: `1px solid ${T.border}`,
+                  background: subtleBg,
+                  color: T.text,
+                  fontSize: 12.5,
+                  outline: "none",
+                }}
+              />
+              {searchWilayah && (
+                <button
+                  type="button"
+                  onClick={() => setSearchWilayah("")}
+                  aria-label="Hapus pencarian"
+                  style={{
+                    position: "absolute",
+                    right: 7,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    border: "none",
+                    background: "transparent",
+                    color: T.textMuted,
+                    cursor: "pointer",
+                    fontSize: 14,
+                    lineHeight: 1,
+                    padding: 2,
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
 
           {loadingOverlay ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -482,73 +606,110 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
               ))}
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {sortedWilayah.map((w) => {
-                const isSelected = selectedKode === w.wilayah_kode;
-                const hasVal =
-                  w.nilai !== null && w.nilai !== undefined && !Number.isNaN(Number(w.nilai));
-                return (
-                  <button
-                    key={w.wilayah_kode}
-                    type="button"
-                    onClick={() =>
-                      setSelectedKode((prev) => (prev === w.wilayah_kode ? null : w.wilayah_kode))
-                    }
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      width: "100%",
-                      textAlign: "left",
-                      padding: "9px 11px",
-                      borderRadius: 9,
-                      border: `1px solid ${isSelected ? T.primary : T.border}`,
-                      background: isSelected
-                        ? isDark
-                          ? "rgba(191,136,104,0.16)"
-                          : "rgba(77,30,4,0.06)"
-                        : subtleBg,
-                      cursor: "pointer",
-                      color: T.text,
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: isSelected ? 700 : 600, color: T.text }}>
-                        {w.nama_wilayah}
-                      </div>
-                      {w.jumlah_titik > 0 && (
-                        <div
-                          style={{
-                            fontSize: 11,
-                            color: T.textMuted,
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                        >
-                          {w.jumlah_titik} titik publik
-                        </div>
-                      )}
-                    </div>
-                    <div
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                ...(levelWilayah === "desa"
+                  ? { maxHeight: 340, overflowY: "auto", paddingRight: 2 }
+                  : {}),
+              }}
+            >
+              {filteredWilayah.length === 0 ? (
+                <div style={{ fontSize: 12, color: T.textMuted, padding: "8px 2px" }}>
+                  Desa/kelurahan tidak ditemukan.
+                </div>
+              ) : (
+                filteredWilayah.map((w) => {
+                  const isSelected = selectedKode === w.wilayah_kode;
+                  const hasVal =
+                    w.nilai !== null && w.nilai !== undefined && !Number.isNaN(Number(w.nilai));
+                  return (
+                    <button
+                      key={w.wilayah_kode}
+                      type="button"
+                      onClick={() =>
+                        setSelectedKode((prev) => (prev === w.wilayah_kode ? null : w.wilayah_kode))
+                      }
                       style={{
-                        fontSize: 13,
-                        fontWeight: 700,
-                        color: hasVal ? T.text : T.textMuted,
-                        fontVariantNumeric: "tabular-nums",
-                        whiteSpace: "nowrap",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "9px 11px",
+                        borderRadius: 9,
+                        border: `1px solid ${isSelected ? T.primary : T.border}`,
+                        background: isSelected
+                          ? isDark
+                            ? "rgba(191,136,104,0.16)"
+                            : "rgba(77,30,4,0.06)"
+                          : subtleBg,
+                        cursor: "pointer",
+                        color: T.text,
                       }}
                     >
-                      {hasVal
-                        ? `${formatAngkaPublik(w.nilai, 2)}${satuanAktif ? ` ${satuanAktif}` : ""}`
-                        : "—"}
-                    </div>
-                  </button>
-                );
-              })}
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: isSelected ? 700 : 600,
+                            color: T.text,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {w.nama_wilayah}
+                        </div>
+                        {levelWilayah === "desa" && w.kecamatan_nama && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: T.textMuted,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            Kec. {w.kecamatan_nama}
+                          </div>
+                        )}
+                        {w.jumlah_titik > 0 && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: T.textMuted,
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            {w.jumlah_titik} titik publik
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 700,
+                          color: hasVal ? T.text : T.textMuted,
+                          fontVariantNumeric: "tabular-nums",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {hasVal
+                          ? `${formatAngkaPublik(w.nilai, 2)}${satuanAktif ? ` ${satuanAktif}` : ""}`
+                          : "—"}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
           )}
 
-          {/* Detail Kecamatan Terpilih */}
+          {/* Detail Wilayah Terpilih */}
           {selectedWilayah && (
             <div
               style={{
@@ -560,8 +721,15 @@ function PetaTematikPublikSection({ T, isDark, isMobile }) {
               }}
             >
               <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 800, color: T.text }}>
-                  {selectedWilayah.nama_wilayah}
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 800, color: T.text }}>
+                    {selectedWilayah.nama_wilayah}
+                  </div>
+                  {levelWilayah === "desa" && selectedWilayah.kecamatan_nama && (
+                    <div style={{ fontSize: 11, color: T.textMuted }}>
+                      Kec. {selectedWilayah.kecamatan_nama}
+                    </div>
+                  )}
                 </div>
                 <span
                   style={{

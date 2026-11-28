@@ -9,8 +9,9 @@ import {
 } from './kebijakan.js';
 import { opdMilik, isOpdBapperida } from './bank-dataset.js';
 import {
-  DAFTAR_KECAMATAN_5312,
+  daftarWilayahUntukLevel,
   normalisasiKodeWilayah,
+  ekstrakSatuanField,
   defaultAgregasiUntukSatuan,
   agregasiNilaiWilayah,
   hitungSkorKomposit,
@@ -171,10 +172,14 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
         titikParams
       );
 
-      const indikator = (indikatorRows || []).map((r) => ({
-        ...r,
-        default_agregasi: defaultAgregasiUntukSatuan(r.satuan),
-      }));
+      const indikator = (indikatorRows || []).map((r) => {
+        const satuanEfektif = ekstrakSatuanField(r.field_label, r.satuan);
+        return {
+          ...r,
+          satuan: satuanEfektif,
+          default_agregasi: defaultAgregasiUntukSatuan(satuanEfektif),
+        };
+      });
 
       return res.json({
         indikator,
@@ -246,7 +251,19 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
               WHERE ${rowWhere}`,
             rowParams
           );
-          const agregasi = ind.agregasi || defaultAgregasiUntukSatuan(ds.satuan);
+          let agregasi = ind.agregasi;
+          if (!agregasi) {
+            let fieldLabel = String(ind.field_label || '').trim();
+            if (!fieldLabel) {
+              const fRows = await queryDB(
+                `SELECT label FROM bank_dataset_field WHERE dataset_id = $1 AND nama_field = $2 LIMIT 1`,
+                [datasetId, fieldKey]
+              );
+              fieldLabel = fRows?.[0]?.label || '';
+            }
+            const satuanEfektif = ekstrakSatuanField(fieldLabel, ds.satuan);
+            agregasi = defaultAgregasiUntukSatuan(satuanEfektif);
+          }
           indikatorValues[ind.id] = agregasiNilaiWilayah(rows, {
             fieldKey,
             agregasi,
@@ -328,12 +345,7 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
         }
       }
 
-      const wilayahList =
-        levelWilayah === 'kecamatan'
-          ? DAFTAR_KECAMATAN_5312
-          : Array.from(
-              new Set(Object.values(indikatorValues).flatMap((m) => Object.keys(m || {})))
-            ).map((kode) => ({ kode, nama: kode }));
+      const wilayahList = daftarWilayahUntukLevel(levelWilayah);
 
       const wilayah = hitungSkorKomposit(wilayahList, indikatorValues, indikatorConfig);
 
@@ -1158,10 +1170,14 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
       );
 
       return res.json({
-        indikator: (indikatorRows || []).map((r) => ({
-          ...r,
-          default_agregasi: defaultAgregasiUntukSatuan(r.satuan),
-        })),
+        indikator: (indikatorRows || []).map((r) => {
+          const satuanEfektif = ekstrakSatuanField(r.field_label, r.satuan);
+          return {
+            ...r,
+            satuan: satuanEfektif,
+            default_agregasi: defaultAgregasiUntukSatuan(satuanEfektif),
+          };
+        }),
         tahun_tersedia: (tahunRows || []).map((t) => Number(t.tahun)).filter(Number.isFinite),
         ringkasan_titik: ringkasanTitik || [],
       });
@@ -1181,12 +1197,19 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
       const tahun = parseTahun(q.tahun);
       const levelWilayah = LEVEL_WILAYAH_VALID.has(q.level_wilayah) ? q.level_wilayah : 'kecamatan';
 
+      const wilayahDaftar = daftarWilayahUntukLevel(levelWilayah);
+      const mapWilayahPublik = (nilaiMap = {}) =>
+        wilayahDaftar.map((w) => ({
+          wilayah_kode: w.kode,
+          nama_wilayah: w.nama,
+          ...(levelWilayah === 'desa'
+            ? { kecamatan_kode: w.kecamatan_kode, kecamatan_nama: w.kecamatan_nama }
+            : {}),
+          nilai: nilaiMap[w.kode] ?? null,
+        }));
+
       let dataset = null;
-      let wilayah = DAFTAR_KECAMATAN_5312.map((w) => ({
-        wilayah_kode: w.kode,
-        nama_wilayah: w.nama,
-        nilai: null,
-      }));
+      let wilayah = mapWilayahPublik();
 
       if (datasetId) {
         const dsRows = await queryDB(
@@ -1204,18 +1227,30 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
             error: 'Dataset tidak ditemukan atau tidak tersedia untuk publik',
           });
         }
-        dataset = ds;
 
         let fieldKey = String(q.field_key || '').trim();
+        let fieldLabel = '';
         if (!fieldKey) {
           const fRows = await queryDB(
-            `SELECT nama_field FROM bank_dataset_field
+            `SELECT nama_field, label FROM bank_dataset_field
               WHERE dataset_id = $1 AND tipe_data IN ('angka', 'desimal')
               ORDER BY urutan ASC, id ASC LIMIT 1`,
             [datasetId]
           );
-          fieldKey = fRows[0]?.nama_field || '';
+          fieldKey = fRows?.[0]?.nama_field || '';
+          fieldLabel = fRows?.[0]?.label || '';
+        } else {
+          const fRows = await queryDB(
+            `SELECT nama_field, label FROM bank_dataset_field
+              WHERE dataset_id = $1 AND nama_field = $2
+              LIMIT 1`,
+            [datasetId, fieldKey]
+          );
+          fieldLabel = fRows?.[0]?.label || '';
         }
+
+        const satuanEfektif = ekstrakSatuanField(fieldLabel, ds.satuan);
+        dataset = { ...ds, satuan: satuanEfektif, field_label: fieldLabel };
 
         if (fieldKey) {
           const rParams = [datasetId];
@@ -1230,18 +1265,14 @@ export function daftarkanRuteSpasial(app, pool, queryDB) {
               WHERE ${rWhere}`,
             rParams
           );
-          const agregasi = q.agregasi || defaultAgregasiUntukSatuan(ds.satuan);
+          const agregasi = q.agregasi || defaultAgregasiUntukSatuan(satuanEfektif);
           const nilaiMap = agregasiNilaiWilayah(rows, {
             fieldKey,
             agregasi,
             periode: q.periode,
             level: levelWilayah,
           });
-          wilayah = DAFTAR_KECAMATAN_5312.map((w) => ({
-            wilayah_kode: w.kode,
-            nama_wilayah: w.nama,
-            nilai: nilaiMap[w.kode] ?? null,
-          }));
+          wilayah = mapWilayahPublik(nilaiMap);
         }
       }
 

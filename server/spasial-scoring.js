@@ -1,6 +1,8 @@
 // Mesin murni normalisasi wilayah, agregasi data multi-periode, skoring komposit
 // lokus prioritas RKPD, dan validasi payload titik spasial Sumba Barat (53.12).
 
+import fs from 'node:fs';
+
 export const DAFTAR_KECAMATAN_5312 = Object.freeze([
   { kode: '53.12.04', nama: 'Tana Righu' },
   { kode: '53.12.10', nama: 'Loli' },
@@ -11,6 +13,50 @@ export const DAFTAR_KECAMATAN_5312 = Object.freeze([
 ]);
 
 const KODE_KECAMATAN_SET = new Set(DAFTAR_KECAMATAN_5312.map((k) => k.kode));
+const NAMA_KECAMATAN_BY_KODE = Object.fromEntries(
+  DAFTAR_KECAMATAN_5312.map((k) => [k.kode, k.nama])
+);
+
+const RAW_WILAYAH_5312 = JSON.parse(
+  fs.readFileSync(new URL('../public/jsons/wilayah-sumba-barat.json', import.meta.url), 'utf8')
+);
+
+export const DAFTAR_DESA_5312 = Object.freeze(
+  Object.entries(RAW_WILAYAH_5312)
+    .filter(([kode]) => /^53\.12\.\d{2}\.\d{4}$/.test(kode))
+    .map(([kode, nama]) => {
+      const kecamatanKode = kode.slice(0, 8);
+      return Object.freeze({
+        kode,
+        nama: String(nama),
+        kecamatan_kode: kecamatanKode,
+        kecamatan_nama: NAMA_KECAMATAN_BY_KODE[kecamatanKode] || String(RAW_WILAYAH_5312[kecamatanKode] || ''),
+      });
+    })
+    .sort((a, b) => a.kode.localeCompare(b.kode))
+);
+
+export function daftarWilayahUntukLevel(level = 'kecamatan') {
+  return level === 'desa' ? DAFTAR_DESA_5312 : DAFTAR_KECAMATAN_5312;
+}
+
+function normalisasiNamaDesa(raw) {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/^(?:desa|kelurahan|kel\.?|ds\.?)\s+/i, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const DESA_BY_NAMA = new Map();
+const DESA_BY_NAMA_COMPACT = new Map();
+for (const d of DAFTAR_DESA_5312) {
+  const norm = normalisasiNamaDesa(d.nama);
+  if (norm && !DESA_BY_NAMA.has(norm)) DESA_BY_NAMA.set(norm, d.kode);
+  const compact = norm.replace(/\s+/g, '');
+  if (compact && !DESA_BY_NAMA_COMPACT.has(compact)) DESA_BY_NAMA_COMPACT.set(compact, d.kode);
+}
 
 const KODE_KECAMATAN_LAMA = Object.freeze({
   '53.12.01': '53.12.15',
@@ -100,6 +146,14 @@ export function normalisasiKodeWilayah(kodeRaw, namaRaw = '', level = 'kecamatan
     if (digits.length === 10 && digits.startsWith('5312')) {
       return `${digits.slice(0, 2)}.${digits.slice(2, 4)}.${digits.slice(4, 6)}.${digits.slice(6, 10)}`;
     }
+    const kandidat = [namaRaw, !digits ? k : ''];
+    for (const raw of kandidat) {
+      const norm = normalisasiNamaDesa(raw);
+      if (!norm) continue;
+      if (DESA_BY_NAMA.has(norm)) return DESA_BY_NAMA.get(norm);
+      const compact = norm.replace(/\s+/g, '');
+      if (DESA_BY_NAMA_COMPACT.has(compact)) return DESA_BY_NAMA_COMPACT.get(compact);
+    }
     return null;
   }
 
@@ -121,6 +175,31 @@ export function normalisasiKodeWilayah(kodeRaw, namaRaw = '', level = 'kecamatan
   if (teks.includes('loli')) return '53.12.10';
 
   return null;
+}
+
+const SATUAN_DIKENAL = new Set([
+  'jiwa', '%', 'persen', 'km', 'unit', 'ha', 'hektar', 'ton', 'rp', 'rupiah',
+  'orang', 'kk', 'kasus', 'titik', 'buah', 'meter', 'm', 'm2', 'm²', 'km2', 'km²',
+  'kg', 'liter', 'paket', 'ruas', 'ekor', 'indeks', 'rasio', 'prevalensi', 'rate',
+  'poin', 'skor', 'rumah', 'keluarga', 'balita', 'anak', 'siswa', 'guru',
+]);
+
+/**
+ * Mengekstrak satuan dari label field bertanda kurung, mis. "Jumlah Penduduk Miskin (Jiwa)" -> "Jiwa".
+ * Jika label field tidak mengandung satuan yang dikenal, fallback ke `datasetSatuan || ''`.
+ */
+export function ekstrakSatuanField(fieldLabel, datasetSatuan = '') {
+  const label = String(fieldLabel ?? '').trim();
+  if (label) {
+    const matches = [...label.matchAll(/\(([^()]+)\)/g)];
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const isi = matches[i][1].trim();
+      if (isi && SATUAN_DIKENAL.has(isi.toLowerCase())) {
+        return isi;
+      }
+    }
+  }
+  return String(datasetSatuan ?? '').trim();
 }
 
 /**
@@ -193,6 +272,10 @@ export function agregasiNilaiWilayah(rows, { fieldKey, agregasi = 'avg', periode
     const namaRaw =
       row.nama_wilayah ??
       dataObj.nama_wilayah ??
+      dataObj.desa ??
+      dataObj.nama_desa ??
+      dataObj.kelurahan ??
+      dataObj.nama_desa_kelurahan ??
       dataObj.kecamatan ??
       dataObj.nama_kecamatan ??
       '';
@@ -297,6 +380,8 @@ export function hitungSkorKomposit(wilayahList, indikatorValues = {}, indikatorC
     return {
       wilayah_kode: w.kode,
       nama_wilayah: w.nama,
+      ...(w.kecamatan_kode ? { kecamatan_kode: w.kecamatan_kode } : {}),
+      ...(w.kecamatan_nama ? { kecamatan_nama: w.kecamatan_nama } : {}),
       skor_komposit: skorKomposit,
       peringkat: 0,
       kategori_prioritas: kategoriPrioritasDariSkor(skorKomposit),

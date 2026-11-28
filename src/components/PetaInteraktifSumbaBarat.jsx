@@ -455,11 +455,12 @@ export default function PetaInteraktifSumbaBarat({
           : rec.nilai ?? rec.skor_komposit
         : null;
       const isSelected = Boolean(normalizedSelected && kode === normalizedSelected);
+      const baseWeight = levelWilayah === "desa" ? 1 : 1.5;
       return {
         fillColor: getChoroplethColor(rawVal, mode, minVal, maxVal),
         fillOpacity: isSelected ? Math.min(baseFillOpacity + 0.14, 0.96) : baseFillOpacity,
         color: isSelected ? "#0F172A" : activeBasemap === "satelit" ? "#F8FAFC" : "#475569",
-        weight: isSelected ? 3 : 1.5,
+        weight: isSelected ? 2.8 : baseWeight,
       };
     };
 
@@ -469,6 +470,7 @@ export default function PetaInteraktifSumbaBarat({
         const kode = String(feature?.properties?.kode || "").trim();
         const nama = feature?.properties?.nama || kode;
         const rec = wilayahByKode[kode];
+        const kecamatanNama = feature?.properties?.kecamatan_nama || rec?.kecamatan_nama || "";
         const rawVal = rec
           ? mode === "komposit"
             ? rec.skor_komposit ?? rec.nilai
@@ -490,11 +492,19 @@ export default function PetaInteraktifSumbaBarat({
           subLines.push(`${escapeHtml(rec.jumlah_titik)} titik`);
         }
 
+        const desaMetaHtml =
+          levelWilayah === "desa"
+            ? `<div style="font-size: 11px; color: #64748B; margin-bottom: 3px; font-variant-numeric: tabular-nums;">${
+                kecamatanNama ? `Kec. ${escapeHtml(kecamatanNama)} · ` : ""
+              }<span style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace;">${escapeHtml(kode)}</span></div>`
+            : "";
+
         const tooltipHtml = `
-          <div style="font-family: 'Plus Jakarta Sans', system-ui, sans-serif; min-width: 140px;">
-            <div style="font-weight: 700; font-size: 12px; color: #0F172A; margin-bottom: 2px;">
+          <div style="font-family: 'Plus Jakarta Sans', system-ui, sans-serif; min-width: 150px;">
+            <div style="font-weight: 700; font-size: 12px; color: #0F172A; margin-bottom: ${levelWilayah === "desa" ? "1px" : "2px"};">
               ${escapeHtml(nama)}
             </div>
+            ${desaMetaHtml}
             <div style="font-size: 12px; color: #334155; font-variant-numeric: tabular-nums;">
               ${mode === "komposit" ? "Skor Prioritas" : "Nilai"}: <strong>${valLabel}</strong>
             </div>
@@ -549,8 +559,8 @@ export default function PetaInteraktifSumbaBarat({
       }
     }
 
-    // Render label nama kecamatan di posisi optimal LABEL_ANCHORS
-    if (labelLayerRef.current) {
+    // Render label nama kecamatan di posisi optimal LABEL_ANCHORS (hanya level kecamatan agar 74 desa tetap bersih)
+    if (labelLayerRef.current && levelWilayah !== "desa") {
       filteredGeo.features.forEach((f) => {
         const kode = String(f?.properties?.kode || "").trim();
         const nama = f?.properties?.nama || kode;

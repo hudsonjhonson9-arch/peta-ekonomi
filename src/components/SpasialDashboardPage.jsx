@@ -104,7 +104,8 @@ export default function SpasialDashboardPage({ user, showToast }) {
   // State toolbar & layout
   const currentYear = new Date().getFullYear();
   const [tahun, setTahun] = useState(currentYear);
-  const [levelWilayah] = useState("kecamatan");
+  const [levelWilayah, setLevelWilayah] = useState("kecamatan");
+  const [searchWilayah, setSearchWilayah] = useState("");
   const [basemap, setBasemap] = useState("osm");
   const [modeRapat, setModeRapat] = useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
@@ -352,6 +353,25 @@ export default function SpasialDashboardPage({ user, showToast }) {
       };
     });
   }, [overlayWilayah, catatanMap]);
+
+  const filteredWilayah = useMemo(() => {
+    if (levelWilayah !== "desa") return wilayahEnriched;
+    const q = searchWilayah.trim().toLowerCase();
+    if (!q) return wilayahEnriched;
+    return wilayahEnriched.filter(
+      (w) =>
+        String(w.nama_wilayah || "").toLowerCase().includes(q) ||
+        String(w.kecamatan_nama || "").toLowerCase().includes(q) ||
+        String(w.wilayah_kode || "").toLowerCase().includes(q)
+    );
+  }, [wilayahEnriched, levelWilayah, searchWilayah]);
+
+  const handleLevelChange = (nextLevel) => {
+    if (nextLevel === levelWilayah) return;
+    setLevelWilayah(nextLevel);
+    setSelectedKode(null);
+    setSearchWilayah("");
+  };
 
   const selectedWilayah = useMemo(
     () => wilayahEnriched.find((w) => w.wilayah_kode === selectedKode) || null,
@@ -785,9 +805,10 @@ export default function SpasialDashboardPage({ user, showToast }) {
             style={{ minWidth: 112 }}
           />
 
-          {/* Level Wilayah: Kecamatan aktif, Desa/Kelurahan ditandai menunggu GeoJSON */}
+          {/* Level Wilayah: Kecamatan (6) / Desa & Kelurahan (74) */}
           <div
-            title="Level Desa/Kelurahan akan aktif setelah berkas GeoJSON batas desa tersedia (Fase 3)."
+            role="group"
+            aria-label="Level Wilayah"
             style={{
               display: "inline-flex",
               alignItems: "center",
@@ -798,26 +819,37 @@ export default function SpasialDashboardPage({ user, showToast }) {
               fontSize: 12,
             }}
           >
-            <span
+            <button
+              type="button"
+              onClick={() => handleLevelChange("kecamatan")}
               style={{
                 padding: "5px 10px",
+                border: "none",
                 fontWeight: 600,
-                background: T.primary,
-                color: "#fff",
+                fontSize: 12,
+                cursor: "pointer",
+                background: levelWilayah === "kecamatan" ? T.primary : "transparent",
+                color: levelWilayah === "kecamatan" ? "#fff" : T.textSecondary,
               }}
             >
               Kecamatan
-            </span>
-            <span
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLevelChange("desa")}
               style={{
-                padding: "5px 9px",
-                color: T.textMuted,
-                cursor: "not-allowed",
-                userSelect: "none",
+                padding: "5px 10px",
+                border: "none",
+                borderLeft: `1px solid ${T.border}`,
+                fontWeight: 600,
+                fontSize: 12,
+                cursor: "pointer",
+                background: levelWilayah === "desa" ? T.primary : "transparent",
+                color: levelWilayah === "desa" ? "#fff" : T.textSecondary,
               }}
             >
-              Desa/Kel (Menunggu GeoJSON)
-            </span>
+              Desa / Kelurahan (74)
+            </button>
           </div>
 
           <Select
@@ -1361,8 +1393,11 @@ export default function SpasialDashboardPage({ user, showToast }) {
                 onSelectWilayah={(w) => setSelectedKode(typeof w === "string" ? w : w?.kode || null)}
                 onSelectTitik={(t) => {
                   if (t?.wilayah_kode) {
-                    const kecKode = String(t.wilayah_kode).slice(0, 8);
-                    setSelectedKode(kecKode);
+                    const kode =
+                      levelWilayah === "desa"
+                        ? String(t.wilayah_kode).trim()
+                        : String(t.wilayah_kode).slice(0, 8);
+                    setSelectedKode(kode);
                   }
                 }}
                 pickMode={pickingOnMap}
@@ -1524,112 +1559,186 @@ export default function SpasialDashboardPage({ user, showToast }) {
           </div>
 
           <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 14 }}>
-            {/* Daftar Peringkat 6 Kecamatan */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              {wilayahEnriched.length === 0 ? (
-                <div style={{ fontSize: 12, color: T.textMuted, padding: "8px 0" }}>
-                  Belum ada data peringkat wilayah.
-                </div>
-              ) : (
-                wilayahEnriched.map((w) => {
-                  const selected = w.wilayah_kode === selectedKode;
-                  const meta = PRIORITAS_META[w.kategori_prioritas] || PRIORITAS_META.rendah;
-                  const barPct = Math.max(0, Math.min(100, Number(w.skor_komposit) || 0));
-                  return (
+            {/* Daftar Peringkat Wilayah */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {levelWilayah === "desa" && (
+                <div style={{ position: "relative" }}>
+                  <input
+                    type="text"
+                    value={searchWilayah}
+                    onChange={(e) => setSearchWilayah(e.target.value)}
+                    placeholder="Cari desa/kelurahan..."
+                    aria-label="Cari desa atau kelurahan"
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      padding: searchWilayah ? "6px 26px 6px 10px" : "6px 10px",
+                      borderRadius: 8,
+                      border: `1px solid ${T.border}`,
+                      background: T.bg,
+                      color: T.text,
+                      fontSize: 12,
+                      outline: "none",
+                    }}
+                  />
+                  {searchWilayah && (
                     <button
-                      key={w.wilayah_kode}
                       type="button"
-                      onClick={() => setSelectedKode(w.wilayah_kode)}
+                      onClick={() => setSearchWilayah("")}
+                      aria-label="Hapus pencarian"
                       style={{
-                        width: "100%",
-                        textAlign: "left",
-                        padding: "8px 10px",
-                        borderRadius: 9,
-                        border: `1.5px solid ${selected ? T.primary : T.border}`,
-                        background: selected ? T.primaryLight : T.bg,
+                        position: "absolute",
+                        right: 6,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        border: "none",
+                        background: "transparent",
+                        color: T.textMuted,
                         cursor: "pointer",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
+                        fontSize: 13,
+                        lineHeight: 1,
+                        padding: 2,
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                      ×
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                  ...(levelWilayah === "desa"
+                    ? { maxHeight: 320, overflowY: "auto", paddingRight: 2 }
+                    : {}),
+                }}
+              >
+                {filteredWilayah.length === 0 ? (
+                  <div style={{ fontSize: 12, color: T.textMuted, padding: "8px 0" }}>
+                    {searchWilayah
+                      ? "Desa/kelurahan tidak ditemukan."
+                      : "Belum ada data peringkat wilayah."}
+                  </div>
+                ) : (
+                  filteredWilayah.map((w) => {
+                    const selected = w.wilayah_kode === selectedKode;
+                    const meta = PRIORITAS_META[w.kategori_prioritas] || PRIORITAS_META.rendah;
+                    const barPct = Math.max(0, Math.min(100, Number(w.skor_komposit) || 0));
+                    return (
+                      <button
+                        key={w.wilayah_kode}
+                        type="button"
+                        onClick={() => setSelectedKode(w.wilayah_kode)}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "8px 10px",
+                          borderRadius: 9,
+                          border: `1.5px solid ${selected ? T.primary : T.border}`,
+                          background: selected ? T.primaryLight : T.bg,
+                          cursor: "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 6 }}>
+                          <div style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0 }}>
+                            <span
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: 800,
+                                color: selected ? T.primary : T.textSecondary,
+                                fontVariantNumeric: "tabular-nums",
+                                width: 26,
+                                flexShrink: 0,
+                                paddingTop: 1,
+                              }}
+                            >
+                              #{w.peringkat}
+                            </span>
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                style={{
+                                  fontSize: 13,
+                                  fontWeight: 700,
+                                  color: T.text,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {w.nama_wilayah}
+                              </div>
+                              {levelWilayah === "desa" && w.kecamatan_nama && (
+                                <div
+                                  style={{
+                                    fontSize: 11,
+                                    color: T.textMuted,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  Kec. {w.kecamatan_nama}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                           <span
                             style={{
-                              fontSize: 11.5,
+                              fontSize: 13.5,
                               fontWeight: 800,
-                              color: selected ? T.primary : T.textSecondary,
+                              color: isDark ? meta.darkColor : meta.color,
                               fontVariantNumeric: "tabular-nums",
-                              width: 22,
                               flexShrink: 0,
                             }}
                           >
-                            #{w.peringkat}
+                            {fmtNum(w.skor_komposit, 1)}
                           </span>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                          <div
+                            style={{
+                              flex: 1,
+                              height: 4,
+                              borderRadius: 99,
+                              background: T.border,
+                              overflow: "hidden",
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${barPct}%`,
+                                height: "100%",
+                                background: isDark ? meta.darkColor : meta.color,
+                                borderRadius: 99,
+                              }}
+                            />
+                          </div>
                           <span
                             style={{
-                              fontSize: 13,
-                              fontWeight: 700,
-                              color: T.text,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              color: isDark ? meta.darkColor : meta.color,
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {w.nama_wilayah}
+                            {meta.label}
                           </span>
                         </div>
-                        <span
-                          style={{
-                            fontSize: 13.5,
-                            fontWeight: 800,
-                            color: isDark ? meta.darkColor : meta.color,
-                            fontVariantNumeric: "tabular-nums",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {fmtNum(w.skor_komposit, 1)}
-                        </span>
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <div
-                          style={{
-                            flex: 1,
-                            height: 4,
-                            borderRadius: 99,
-                            background: T.border,
-                            overflow: "hidden",
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: `${barPct}%`,
-                              height: "100%",
-                              background: isDark ? meta.darkColor : meta.color,
-                              borderRadius: 99,
-                            }}
-                          />
-                        </div>
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            color: isDark ? meta.darkColor : meta.color,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {meta.label}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
 
-            {/* Detail Kecamatan Terpilih */}
+            {/* Detail Wilayah Terpilih */}
             {selectedWilayah && (
               <div
                 style={{
@@ -1645,6 +1754,9 @@ export default function SpasialDashboardPage({ user, showToast }) {
                     {selectedWilayah.nama_wilayah}
                   </div>
                   <div style={{ fontSize: 11.5, color: T.textMuted, fontVariantNumeric: "tabular-nums" }}>
+                    {levelWilayah === "desa" && selectedWilayah.kecamatan_nama
+                      ? `Kec. ${selectedWilayah.kecamatan_nama} · `
+                      : ""}
                     Kode {selectedWilayah.wilayah_kode} · Peringkat #{selectedWilayah.peringkat} · Skor{" "}
                     {fmtNum(selectedWilayah.skor_komposit, 2)}
                   </div>

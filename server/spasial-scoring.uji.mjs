@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DAFTAR_KECAMATAN_5312,
+  DAFTAR_DESA_5312,
+  daftarWilayahUntukLevel,
   normalisasiKodeWilayah,
+  ekstrakSatuanField,
   defaultAgregasiUntukSatuan,
   agregasiNilaiWilayah,
   kategoriPrioritasDariSkor,
@@ -175,4 +178,47 @@ test('validasiTitikPayload memvalidasi field wajib, enum, koordinat, dan tahun',
   assert.equal(denganOpsi.ok, true);
   assert.equal(denganOpsi.data.wilayah_kode, '53.12.15');
   assert.equal(denganOpsi.data.nilai_kuantitatif, 12.5);
+});
+
+test('DAFTAR_DESA_5312 memuat tepat 74 desa/kelurahan terurut berdasarkan kode dengan metadata kecamatan', () => {
+  assert.equal(DAFTAR_DESA_5312.length, 74);
+  for (let i = 1; i < DAFTAR_DESA_5312.length; i++) {
+    assert.ok(
+      DAFTAR_DESA_5312[i - 1].kode.localeCompare(DAFTAR_DESA_5312[i].kode) < 0,
+      'DAFTAR_DESA_5312 harus terurut naik berdasarkan kode'
+    );
+  }
+  const wailiang = DAFTAR_DESA_5312.find((d) => d.kode === '53.12.15.1001');
+  assert.deepEqual(wailiang, {
+    kode: '53.12.15.1001',
+    nama: 'Wailiang',
+    kecamatan_kode: '53.12.15',
+    kecamatan_nama: 'Kota Waikabubak',
+  });
+  assert.equal(daftarWilayahUntukLevel('desa').length, 74);
+  assert.equal(daftarWilayahUntukLevel('kecamatan').length, 6);
+  assert.equal(daftarWilayahUntukLevel().length, 6);
+});
+
+test('normalisasiKodeWilayah mode desa memetakan kode 10-digit dan mencocokkan nama desa/kelurahan', () => {
+  assert.equal(normalisasiKodeWilayah('53.12.04.2001', '', 'desa'), '53.12.04.2001');
+  assert.equal(normalisasiKodeWilayah('5312042001', '', 'desa'), '53.12.04.2001');
+  assert.equal(normalisasiKodeWilayah('', 'Wailiang', 'desa'), '53.12.15.1001');
+  assert.equal(normalisasiKodeWilayah('', 'Kel. Kampung Baru', 'desa'), '53.12.15.1003');
+  assert.equal(normalisasiKodeWilayah('', 'Desa Loko Ry', 'desa'), '53.12.04.2001');
+  assert.equal(normalisasiKodeWilayah('Harona Kalla', '', 'desa'), '53.12.18.2004');
+  assert.equal(normalisasiKodeWilayah('53.12.15', '', 'desa'), null);
+  assert.equal(normalisasiKodeWilayah('', 'Desa Tidak Ada', 'desa'), null);
+});
+
+test('ekstrakSatuanField mengekstrak satuan bertanda kurung dari label field dan fallback ke satuan dataset', () => {
+  assert.equal(ekstrakSatuanField('Jumlah Penduduk Miskin (Jiwa)', '%'), 'Jiwa');
+  assert.equal(ekstrakSatuanField('Persentase Stunting (%)', 'Jiwa'), '%');
+  assert.equal(ekstrakSatuanField('Akses Air Layak (Persen)', 'Unit'), 'Persen');
+  assert.equal(ekstrakSatuanField('Panjang Jalan Mantap (Km)', 'Unit'), 'Km');
+  assert.equal(ekstrakSatuanField('Luas Lahan Sawah (Ha)', 'Ton'), 'Ha');
+  assert.equal(ekstrakSatuanField('Jumlah KK Miskin (P3KE) (KK)', '%'), 'KK');
+  assert.equal(ekstrakSatuanField('Jumlah Penduduk Miskin (P3KE)', '%'), '%');
+  assert.equal(ekstrakSatuanField('Indeks Pembangunan Manusia', 'Indeks'), 'Indeks');
+  assert.equal(ekstrakSatuanField('Tanpa Satuan', ''), '');
 });
