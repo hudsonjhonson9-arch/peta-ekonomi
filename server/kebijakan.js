@@ -194,6 +194,8 @@ export function jalurOperatorDiizinkan(path) {
   if (p === '/api/spm' || p.startsWith('/api/spm/')) return true;
   if (p.startsWith('/api/dashboard/produsen')) return true;
   if (p === '/api/satudata/master/ringkasan' || p === '/api/satudata/reopen') return true;
+  if (p === '/api/spasial' || p.startsWith('/api/spasial/')) return true;
+  if (p === '/api/pokir' || p.startsWith('/api/pokir/')) return true;
   return false;
 }
 

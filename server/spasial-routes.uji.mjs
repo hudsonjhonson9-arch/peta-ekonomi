@@ -1,0 +1,445 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  kebutuhan,
+  jalurOperatorDiizinkan,
+  PUBLIK,
+  LOGIN,
+  BANKDATA,
+  REVIEW,
+  ADMIN,
+} from './kebijakan.js';
+import { daftarkanRuteSpasial } from './spasial-routes.js';
+
+function buatFakeApp() {
+  const routes = [];
+  const tambah = (method) => (path, ...handlers) => {
+    routes.push({ method, path, handler: handlers[handlers.length - 1] });
+  };
+  const app = {
+    get: tambah('GET'),
+    post: tambah('POST'),
+    put: tambah('PUT'),
+    patch: tambah('PATCH'),
+    delete: tambah('DELETE'),
+  };
+  const cari = (method, path) => {
+    const found = routes.find((r) => r.method === method && r.path === path);
+    assert.ok(found, `Route ${method} ${path} tidak ditemukan`);
+    return found.handler;
+  };
+  return { app, routes, cari };
+}
+
+function buatRes() {
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(data) {
+      this.body = data;
+      return this;
+    },
+  };
+  return res;
+}
+
+function buatMockPool(queryFn) {
+  return {
+    query: async (sql, params) => ({ rows: await queryFn(sql, params) }),
+    connect: async () => ({
+      query: async (sql, params) => ({ rows: await queryFn(sql, params) }),
+      release: () => {},
+    }),
+  };
+}
+
+test('daftarkanRuteSpasial mendaftarkan seluruh 15 endpoint Fase 1 dan level kebijakan akses tepat', () => {
+  const { app, routes } = buatFakeApp();
+  const queryDB = async () => [];
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const daftarEkspektasi = [
+    ['GET', '/api/spasial/katalog-indikator', '/api/spasial/katalog-indikator', LOGIN],
+    ['POST', '/api/spasial/analisis-overlay', '/api/spasial/analisis-overlay', LOGIN],
+    ['GET', '/api/spasial/titik', '/api/spasial/titik', LOGIN],
+    ['POST', '/api/spasial/titik', '/api/spasial/titik', BANKDATA],
+    ['PUT', '/api/spasial/titik/:id', '/api/spasial/titik/12', BANKDATA],
+    ['DELETE', '/api/spasial/titik/:id', '/api/spasial/titik/12', BANKDATA],
+    ['POST', '/api/spasial/titik/impor', '/api/spasial/titik/impor', BANKDATA],
+    ['GET', '/api/spasial/skenario', '/api/spasial/skenario', LOGIN],
+    ['GET', '/api/spasial/skenario/:id', '/api/spasial/skenario/5', LOGIN],
+    ['POST', '/api/spasial/skenario', '/api/spasial/skenario', REVIEW],
+    ['PUT', '/api/spasial/skenario/:id', '/api/spasial/skenario/5', REVIEW],
+    ['DELETE', '/api/spasial/skenario/:id', '/api/spasial/skenario/5', ADMIN],
+    ['PUT', '/api/spasial/skenario/:id/catatan', '/api/spasial/skenario/5/catatan', REVIEW],
+    ['GET', '/api/publik/spasial/katalog', '/api/publik/spasial/katalog', PUBLIK],
+    ['GET', '/api/publik/spasial/overlay', '/api/publik/spasial/overlay', PUBLIK],
+  ];
+
+  const registered = new Set(routes.map((r) => `${r.method} ${r.path}`));
+  assert.equal(routes.length, 15, 'harus mendaftarkan tepat 15 endpoint Fase 1');
+
+  for (const [method, pattern, samplePath, expectedLevel] of daftarEkspektasi) {
+    assert.ok(registered.has(`${method} ${pattern}`), `Endpoint ${method} ${pattern} harus terdaftar`);
+    assert.equal(
+      kebutuhan(method, samplePath),
+      expectedLevel,
+      `kebutuhan(${method}, ${samplePath}) harus ${expectedLevel}`
+    );
+  }
+});
+
+test('jalurOperatorDiizinkan mengizinkan /api/spasial/* dan /api/pokir/*', () => {
+  assert.equal(jalurOperatorDiizinkan('/api/spasial'), true);
+  assert.equal(jalurOperatorDiizinkan('/api/spasial/titik'), true);
+  assert.equal(jalurOperatorDiizinkan('/api/spasial/skenario/1'), true);
+  assert.equal(jalurOperatorDiizinkan('/api/pokir'), true);
+  assert.equal(jalurOperatorDiizinkan('/api/pokir/12/verifikasi-opd'), true);
+});
+
+test('OPD non-Bapperida mendapat 403 saat PUT/DELETE spasial_titik milik OPD lain', async () => {
+  const { app, cari } = buatFakeApp();
+  const queryDB = async (sql) => {
+    if (sql.includes('FROM spasial_titik') && sql.includes('WHERE id = $1')) {
+      return [{ id: 10, opd_id: 22, nama: 'Jembatan A' }];
+    }
+    return [];
+  };
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const userOpdLain = {
+    id: 7,
+    username: 'opd_dinkes',
+    role: 'Operator Bank Data',
+    opd_id: 14,
+    opd_nama: 'Dinas Kesehatan',
+    opd_scoped: true,
+  };
+
+  const putHandler = cari('PUT', '/api/spasial/titik/:id');
+  const resPut = buatRes();
+  await putHandler(
+    {
+      params: { id: '10' },
+      pengguna: userOpdLain,
+      body: {
+        nama: 'Ubah Jembatan',
+        kategori: 'infrastruktur_pupr',
+        wilayah_kode: '53.12.15',
+        lat: -9.63,
+        lng: 119.41,
+        tahun: 2026,
+      },
+    },
+    resPut
+  );
+  assert.equal(resPut.statusCode, 403);
+
+  const delHandler = cari('DELETE', '/api/spasial/titik/:id');
+  const resDel = buatRes();
+  await delHandler({ params: { id: '10' }, pengguna: userOpdLain }, resDel);
+  assert.equal(resDel.statusCode, 403);
+});
+
+test('OPD non-Bapperida mendapat 403 saat GET /api/spasial/skenario/:id untuk skenario draft', async () => {
+  const { app, cari } = buatFakeApp();
+  const queryDB = async (sql) => {
+    if (sql.includes('FROM rkpd_skenario_lokus') && sql.includes('WHERE id = $1')) {
+      return [{ id: 5, nama: 'Draft Desk Renja', tahun_rkpd: 2027, status: 'draft', indikator_config: [] }];
+    }
+    return [];
+  };
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const handler = cari('GET', '/api/spasial/skenario/:id');
+  const res = buatRes();
+  await handler(
+    {
+      params: { id: '5' },
+      pengguna: {
+        id: 8,
+        username: 'opd_pupr',
+        role: 'Operator Bank Data',
+        opd_id: 15,
+        opd_nama: 'Dinas PUPR',
+        opd_scoped: true,
+      },
+    },
+    res
+  );
+  assert.equal(res.statusCode, 403);
+});
+
+test('Skenario berstatus final menolak edit catatan dan indikator_config dengan 409 kecuali revert ke draft', async () => {
+  const { app, cari } = buatFakeApp();
+  const skenarioFinal = {
+    id: 9,
+    nama: 'Lokus RKPD 2027 Final',
+    tahun_rkpd: 2027,
+    level_wilayah: 'kecamatan',
+    deskripsi: 'Final',
+    indikator_config: [{ id: 'i1', label: 'Kemiskinan', bobot: 100 }],
+    status: 'final',
+    is_aktif: true,
+  };
+
+  const queryDB = async (sql, params) => {
+    if (sql.includes('FROM rkpd_skenario_lokus') && sql.includes('WHERE id = $1')) {
+      return [skenarioFinal];
+    }
+    if (sql.startsWith('UPDATE rkpd_skenario_lokus')) {
+      return [{ ...skenarioFinal, status: 'draft' }];
+    }
+    return [];
+  };
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const reviewer = { id: 2, username: 'reviewer_bapperida', role: 'Reviewer' };
+
+  // 1. PUT /api/spasial/skenario/:id/catatan pada skenario final → 409
+  const catatanHandler = cari('PUT', '/api/spasial/skenario/:id/catatan');
+  const resCatatan = buatRes();
+  await catatanHandler(
+    {
+      params: { id: '9' },
+      pengguna: reviewer,
+      body: { wilayah_kode: '53.12.12', catatan_desk: 'Coba ubah saat final' },
+    },
+    resCatatan
+  );
+  assert.equal(resCatatan.statusCode, 409);
+
+  // 2. PUT /api/spasial/skenario/:id mengubah indikator_config saat final → 409
+  const putHandler = cari('PUT', '/api/spasial/skenario/:id');
+  const resPutBlocked = buatRes();
+  await putHandler(
+    {
+      params: { id: '9' },
+      pengguna: reviewer,
+      body: {
+        indikator_config: [{ id: 'i2', label: 'Stunting', bobot: 100 }],
+      },
+    },
+    resPutBlocked
+  );
+  assert.equal(resPutBlocked.statusCode, 409);
+
+  // 3. PUT /api/spasial/skenario/:id mengembalikan status ke 'draft' → 200
+  const resPutRevert = buatRes();
+  await putHandler(
+    {
+      params: { id: '9' },
+      pengguna: reviewer,
+      body: { status: 'draft' },
+    },
+    resPutRevert
+  );
+  assert.equal(resPutRevert.statusCode, 200);
+});
+
+test('GET /api/publik/spasial/overlay menolak dataset non-terbuka atau belum disetujui dengan 404', async () => {
+  const { app, cari } = buatFakeApp();
+  const datasets = {
+    1: { id: 1, nama: 'Rahasia', klasifikasi: 'terbatas', status: 'disetujui', satuan: '%' },
+    2: { id: 2, nama: 'Belum Verif', klasifikasi: 'terbuka', status: 'draft', satuan: '%' },
+  };
+  const queryDB = async (sql, params) => {
+    if (sql.includes('FROM bank_dataset')) {
+      const ds = datasets[Number(params[0])];
+      if (!ds) return [];
+      if (sql.includes("klasifikasi = 'terbuka'") && sql.includes("status = 'disetujui'")) {
+        return ds.klasifikasi === 'terbuka' && ds.status === 'disetujui' ? [ds] : [];
+      }
+      return [ds];
+    }
+    return [];
+  };
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const handler = cari('GET', '/api/publik/spasial/overlay');
+
+  const resTerbatas = buatRes();
+  await handler({ query: { dataset_id: '1', field_key: 'nilai', tahun: '2025' } }, resTerbatas);
+  assert.equal(resTerbatas.statusCode, 404);
+
+  const resDraft = buatRes();
+  await handler({ query: { dataset_id: '2', field_key: 'nilai', tahun: '2025' } }, resDraft);
+  assert.equal(resDraft.statusCode, 404);
+});
+
+test('POST /api/spasial/titik dan POST /api/spasial/titik/impor menolak OPD non-Bapperida menarget opd_id OPD lain dengan 403', async () => {
+  const { app, cari } = buatFakeApp();
+  const queryDB = async () => [];
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const opdDinkes = {
+    id: 7,
+    nama: 'Operator Dinkes',
+    role: 'Operator Bank Data',
+    opd_id: 14,
+    opd_nama: 'Dinas Kesehatan',
+    opd_scoped: true,
+  };
+
+  const payloadOpdLain = {
+    opd_id: 22,
+    nama: 'Titik Milik PUPR',
+    kategori: 'infrastruktur_pupr',
+    wilayah_kode: '53.12.15',
+    lat: -9.63,
+    lng: 119.41,
+    tahun: 2026,
+  };
+
+  const postHandler = cari('POST', '/api/spasial/titik');
+  const resPost = buatRes();
+  await postHandler({ pengguna: opdDinkes, body: payloadOpdLain }, resPost);
+  assert.equal(resPost.statusCode, 403);
+
+  const imporHandler = cari('POST', '/api/spasial/titik/impor');
+  const resImpor = buatRes();
+  await imporHandler({ pengguna: opdDinkes, body: { items: [payloadOpdLain] } }, resImpor);
+  assert.equal(resImpor.statusCode, 403);
+});
+
+test('GET /api/spasial/skenario membatasi OPD non-Bapperida hanya ke status final dan mengizinkan draft untuk Bapperida', async () => {
+  const { app, cari } = buatFakeApp();
+  const capturedQueries = [];
+  const queryDB = async (sql, params) => {
+    capturedQueries.push({ sql, params });
+    return [];
+  };
+  daftarkanRuteSpasial(app, buatMockPool(queryDB), queryDB);
+
+  const handler = cari('GET', '/api/spasial/skenario');
+
+  // Non-Bapperida meskipun meminta ?status=draft tetap dipaksa status = 'final'
+  const resOpd = buatRes();
+  await handler(
+    {
+      query: { status: 'draft' },
+      pengguna: {
+        id: 8,
+        nama: 'Operator PUPR',
+        role: 'Operator Bank Data',
+        opd_id: 15,
+        opd_nama: 'Dinas PUPR',
+        opd_scoped: true,
+      },
+    },
+    resOpd
+  );
+  assert.equal(resOpd.statusCode, 200);
+  assert.ok(
+    capturedQueries[0].sql.includes("status = 'final'"),
+    'OPD non-Bapperida harus selalu difilter ke status = final'
+  );
+
+  // Bapperida (Reviewer) boleh meminta ?status=draft
+  const resBapperida = buatRes();
+  await handler(
+    {
+      query: { status: 'draft' },
+      pengguna: { id: 2, nama: 'Reviewer Bapperida', role: 'Reviewer' },
+    },
+    resBapperida
+  );
+  assert.equal(resBapperida.statusCode, 200);
+  assert.ok(
+    !capturedQueries[1].sql.includes("status = 'final'"),
+    'Bapperida tidak boleh dipaksa ke status = final saat meminta draft'
+  );
+  assert.ok(
+    capturedQueries[1].params.includes('draft'),
+    'Query Bapperida harus meneruskan filter status draft'
+  );
+});
+
+test('POST dan PUT /api/spasial/skenario dengan is_aktif=true menonaktifkan is_aktif lain pada tahun_rkpd yang sama dalam transaksi', async () => {
+  const { app, cari } = buatFakeApp();
+  const txLog = [];
+
+  const queryDB = async (sql) => {
+    if (sql.includes('FROM rkpd_skenario_lokus') && sql.includes('WHERE id = $1')) {
+      return [
+        {
+          id: 11,
+          nama: 'Skenario B',
+          tahun_rkpd: 2027,
+          level_wilayah: 'kecamatan',
+          deskripsi: null,
+          indikator_config: [],
+          status: 'draft',
+          is_aktif: false,
+        },
+      ];
+    }
+    return [];
+  };
+
+  const mockPool = {
+    query: async (sql, params) => ({ rows: await queryDB(sql, params) }),
+    connect: async () => ({
+      query: async (sql, params = []) => {
+        txLog.push({ sql: sql.trim().replace(/\s+/g, ' '), params });
+        if (sql.includes('INSERT INTO rkpd_skenario_lokus')) {
+          return { rows: [{ id: 10, nama: 'Skenario A', tahun_rkpd: 2027, is_aktif: true, status: 'draft' }] };
+        }
+        if (sql.includes('UPDATE rkpd_skenario_lokus') && sql.includes('RETURNING *')) {
+          return { rows: [{ id: 11, nama: 'Skenario B', tahun_rkpd: 2027, is_aktif: true, status: 'draft' }] };
+        }
+        return { rows: [] };
+      },
+      release: () => {},
+    }),
+  };
+
+  daftarkanRuteSpasial(app, mockPool, queryDB);
+  const reviewer = { id: 2, nama: 'Reviewer Bapperida', role: 'Reviewer' };
+
+  // 1. POST dengan is_aktif: true
+  const postHandler = cari('POST', '/api/spasial/skenario');
+  const resPost = buatRes();
+  await postHandler(
+    {
+      pengguna: reviewer,
+      body: { nama: 'Skenario A', tahun_rkpd: 2027, is_aktif: true },
+    },
+    resPost
+  );
+  assert.equal(resPost.statusCode, 201);
+  assert.equal(txLog[0].sql, 'BEGIN');
+  assert.ok(
+    txLog[1].sql.includes('UPDATE rkpd_skenario_lokus SET is_aktif = FALSE') &&
+      txLog[1].sql.includes('WHERE tahun_rkpd = $1'),
+    'POST harus menonaktifkan is_aktif lain untuk tahun_rkpd yang sama'
+  );
+  assert.deepEqual(txLog[1].params, [2027]);
+  assert.equal(txLog[txLog.length - 1].sql, 'COMMIT');
+
+  // 2. PUT dengan is_aktif: true
+  txLog.length = 0;
+  const putHandler = cari('PUT', '/api/spasial/skenario/:id');
+  const resPut = buatRes();
+  await putHandler(
+    {
+      params: { id: '11' },
+      pengguna: reviewer,
+      body: { is_aktif: true },
+    },
+    resPut
+  );
+  assert.equal(resPut.statusCode, 200);
+  assert.equal(txLog[0].sql, 'BEGIN');
+  assert.ok(
+    txLog[1].sql.includes('UPDATE rkpd_skenario_lokus SET is_aktif = FALSE') &&
+      txLog[1].sql.includes('WHERE tahun_rkpd = $1 AND id <> $2'),
+    'PUT harus menonaktifkan is_aktif lain untuk tahun_rkpd yang sama selain id sendiri'
+  );
+  assert.deepEqual(txLog[1].params, [2027, 11]);
+  assert.equal(txLog[txLog.length - 1].sql, 'COMMIT');
+});
